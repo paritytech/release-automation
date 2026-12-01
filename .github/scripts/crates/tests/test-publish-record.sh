@@ -279,6 +279,12 @@ end_case
 
 new_case
 plan p1 "foo 1.0.0 1.0.1"
+record p1 "30 ${APP_BOT_ID} error" "20 ${APP_BOT_ID} pending"
+expect "a run that ended before it uploaded anything leaves no record" "$STATE_OF_HEAD" none
+end_case
+
+new_case
+plan p1 "foo 1.0.0 1.0.1"
 record_error_for p1 "HTTP 502"
 expect_fail "an API error is not 'no record'" "$STATE_OF_HEAD" "GitHub API error"
 end_case
@@ -341,8 +347,25 @@ expect "an incomplete publish is reported next to the final tag" "$BASELINE_OF_H
 end_case
 
 patch_line
+record p1 "30 ${APP_BOT_ID} error" "20 ${APP_BOT_ID} pending"
+expect "a publish that never got to upload is not an incomplete one" "$BASELINE_OF_HEAD" \
+	"$(sha p0)|final tag|||polkadot-stable2609-1"
+end_case
+
+patch_line
 record p2 "20 ${OTHER_ID} success"
 expect "a record from someone else publishes nothing" "$BASELINE_OF_HEAD" "$(sha p0)|final tag|||polkadot-stable2609-1"
+end_case
+
+# The rc commit got its final tag (release-stable-32) and has no publish record.
+patch_line
+tag polkadot-stable2609-2 p2
+expect "a final tag on the ref itself is the baseline" \
+	'find_published_baseline stable2609 '"$(sha p2)"' '"$CONTEXT"' || exit 1; echo "${BASELINE}|${BASELINE_SOURCE}|${LAST_FINAL_TAG}"' \
+	"$(sha p2)|final tag|polkadot-stable2609-2"
+expect "... unless the search for the final tag starts behind it" \
+	'find_published_baseline stable2609 '"$(sha p2)"' '"$CONTEXT"' '"$(sha p2)"'^ || exit 1; echo "${BASELINE}|${BASELINE_SOURCE}|${LAST_FINAL_TAG}"' \
+	"$(sha p0)|final tag|polkadot-stable2609-1"
 end_case
 
 patch_line
@@ -603,6 +626,41 @@ if grep -qF "::warning title=Planned versions not checked::" "${case_dir}/stdout
 else
 	not_ok "... and a warning says so" "no warning in the output"
 fi
+end_case
+
+patch_line
+record p2 "30 ${APP_BOT_ID} error" "20 ${APP_BOT_ID} pending"
+index foo 1.0.0 1.0.1 1.0.2
+index bar 2.0.0
+expect_fail "a run from this commit that ended before it uploaded anything changes nothing: still checked" \
+	"check_versions_free stable2609 $(sha p2) crates.io || exit 1" "Planned versions are taken"
+end_case
+
+patch_line
+record p1 "30 ${APP_BOT_ID} error" "20 ${APP_BOT_ID} pending"
+index foo 1.0.0 1.0.1 1.0.2
+index bar 2.0.0
+expect_fail "... and neither does such a run from an earlier rc" \
+	"check_versions_free stable2609 $(sha p2) crates.io || exit 1" "Planned versions are taken"
+end_case
+
+# release-stable-32 ran before release-stable-80: the commit carries its final tag
+# and no publish record.
+patch_line
+tag polkadot-stable2609-2 p2
+index foo 1.0.0 1.0.1 1.0.2
+index bar 2.0.0
+expect_fail "a final tag on the commit itself is no proof that its crates are published" \
+	"check_versions_free stable2609 $(sha p2) crates.io || exit 1" "Planned versions are taken"
+end_case
+
+patch_line
+tag polkadot-stable2609-2 p2
+index foo 1.0.0 1.0.1
+index bar 2.0.0
+expect "... its versions are counted against the release before it" \
+	"check_versions_free stable2609 $(sha p2) crates.io | grep -c 'adds 2 crate version'" "1"
+expect_calls "... and looked up on the registry" "${case_dir}/index/calls" "https://index.crates.io/3/f/foo"
 end_case
 
 patch_line

@@ -296,7 +296,7 @@ jobs:
     # Bump the pin when the gate's workflow file changes upstream: the file pinned here
     # drives scripts taken from main, and the two can drift apart. Keep it the same as
     # in release-stable-22_combined-rc-runtime-builds-release-draft.yml.
-    uses: paritytech/polkadot-pop-e2e/.github/workflows/release-gate.yml@f1a554907ec115029b7c4a63818cfc2a9da30af0
+    uses: paritytech/polkadot-pop-e2e/.github/workflows/release-gate.yml@ea859c3841b6377ebd72dce1212e0630db7ca690
     with:
       advisory: true
       environment: westend

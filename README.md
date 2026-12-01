@@ -33,6 +33,12 @@ Steps 5 to 7 refuse an rc without a passing e2e gate verdict.
   published. It knows what is published from the record step 5 leaves on the rc commit (commit status
   `release/crates-published`) and from the final tags. If step 5 was started for an rc and did not complete,
   step 2 stops until it has.
+- **Step 5 failed:** start it again with the same tag, either a new dispatch or "Re-run all jobs". "Re-run
+  failed jobs" is refused: it would publish without the checks and without the record. A run that failed before
+  it began to upload leaves the record as it was, so it does not hold up step 2.
+- **Step 4 starts with a failed `check-release-notes`:** the rc commit has no prdocs in `prdoc/<release>`, which
+  the release draft is rendered from. The builds and the gate still run, the draft will not. Run step 2, merge its
+  PR, tag the next rc and run step 4 for it.
 - **Release cannot be gated:** older stable lines built with runtimes (they are behind live Westend), crates-only
   releases and partial rebuilds. Set `skip_e2e_gate` on step 4 and on each publishing step. If step 4 already ran
   and only the gate failed, nothing has to be built again: `release-stable-30` with that run's `build_run_id`

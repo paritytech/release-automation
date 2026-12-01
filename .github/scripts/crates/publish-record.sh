@@ -5,11 +5,13 @@
 #
 # release-stable-80 posts a commit status on the rc commit it publishes from, in
 # paritytech/polkadot-sdk: `pending` when the publish starts, `success` once
-# every crate is on the registry, `failure` when the run ended before that. The
-# context is `release/crates-published`, or `release/crates-published-staging`
-# for rehearsals on staging.crates.io. As with the e2e gate verdict, only
-# statuses posted by the release App count: anyone with status write on
-# polkadot-sdk can post under these contexts.
+# every crate is on the registry, `failure` when the run ended before that. A
+# run that ended before it uploaded anything puts the record back as it was,
+# with `error` standing for "no record" (see publish_state). The context is
+# `release/crates-published`, or `release/crates-published-staging` for
+# rehearsals on staging.crates.io. As with the e2e gate verdict, only statuses
+# posted by the release App count: anyone with status write on polkadot-sdk can
+# post under these contexts.
 #
 # From that record:
 #   * release-stable-15 learns which Plan.toml is the newest published one, which
@@ -57,8 +59,12 @@ publish_context() { # publish_context <crates.io | staging.crates.io>
 }
 
 # Prints the publish record of a commit: the state of the newest status the
-# release App posted under <context> (pending, success, failure or error), or
-# "none". Statuses from anyone else are ignored, as in the release guard.
+# release App posted under <context> (pending, success or failure), or "none".
+# Statuses from anyone else are ignored, as in the release guard.
+#
+# `error` reads as "none". release-stable-80 posts it when a run opened the
+# record and ended before its 'Publish crates' step, and there was no earlier
+# record to put back: nothing was uploaded, and a status cannot be deleted.
 publish_state() { # publish_state <commit sha> <context>
 	local statuses state
 	if [[ ! "${RELEASE_AUTOMATION_APP_BOT_ID:-}" =~ ^[0-9]+$ ]]; then
@@ -74,7 +80,8 @@ publish_state() { # publish_state <commit sha> <context>
 		return 1
 	fi
 	if ! state=$(jq -r --arg context "$2" --argjson bot "$RELEASE_AUTOMATION_APP_BOT_ID" \
-		'[.[] | select(.context == $context and .creator.id == $bot)] | max_by(.id) | .state // "none"' <<<"$statuses"); then
+		'[.[] | select(.context == $context and .creator.id == $bot)] | max_by(.id) | .state // "none"
+			| if . == "error" then "none" else . end' <<<"$statuses"); then
 		record_error "GitHub API error" "Unexpected answer when listing the commit statuses of $1"
 		return 1
 	fi
@@ -114,21 +121,25 @@ tagged_commits() { # tagged_commits <branch> <ref> <stop ref, may be empty>
 # missing is a publish that started and did not complete. It is reported, not
 # judged: release-stable-15 stops on it, release-stable-80 does not.
 #
+# The search for the last final tag starts at <final from>, which is <ref>
+# unless given. check_versions_free passes the parent of the commit it is about
+# to publish from, so that a final tag on that very commit does not count.
+#
 # Sets:
 #   LAST_FINAL_TAG    nearest final tag of the line, or empty
 #   BASELINE          commit SHA, or "none"
 #   BASELINE_SOURCE   "publish record", "final tag" or "none"
 #   INCOMPLETE        newest commit after the baseline with an incomplete publish, or empty
 #   INCOMPLETE_STATE  its recorded state
-find_published_baseline() { # find_published_baseline <branch> <ref> <context>
-	local branch=$1 ref=$2 context=$3 commits commit state
+find_published_baseline() { # find_published_baseline <branch> <ref> <context> [final from]
+	local branch=$1 ref=$2 context=$3 final_from=${4:-$2} commits commit state
 	LAST_FINAL_TAG="" BASELINE=none BASELINE_SOURCE=none INCOMPLETE="" INCOMPLETE_STATE=""
 
 	if ! git rev-parse -q --verify "${ref}^{commit}" >/dev/null; then
 		record_error "Unknown ref" "'${ref}' is not a commit in this clone"
 		return 1
 	fi
-	LAST_FINAL_TAG=$(last_final_tag "$branch" "$ref")
+	LAST_FINAL_TAG=$(last_final_tag "$branch" "$final_from")
 	commits=$(tagged_commits "$branch" "$ref" "$LAST_FINAL_TAG") || return 1
 
 	while IFS= read -r commit; do
@@ -194,7 +205,7 @@ find_plan_start() { # find_plan_start <branch> <registry> <baseline_ref: empty, 
 		if [[ -n "$INCOMPLETE" ]]; then
 			tags=$(git tag --points-at "$INCOMPLETE" | paste -sd, -)
 			record_error "Crates publish did not complete" \
-				"The publish from ${tags} (${INCOMPLETE}) to ${registry} started and did not complete (record: ${INCOMPLETE_STATE}). Run release-stable-80 for that tag again, then this workflow. If that run stopped before its 'Publish crates' step, nothing of it is on the registry: set baseline_ref to '${BASELINE}' instead."
+				"The publish from ${tags} (${INCOMPLETE}) to ${registry} started and did not complete (record: ${INCOMPLETE_STATE}). Run release-stable-80 for that tag again, then this workflow. If that run is known to have uploaded nothing (it was lost before its 'Publish crates' step and could not record that), set baseline_ref to '${BASELINE}' instead."
 			return 1
 		fi
 		PLAN_BASELINE=$BASELINE
@@ -286,6 +297,11 @@ versions_on_crates_io() { # versions_on_crates_io
 # find_published_baseline). Once a publish from this commit, or from an earlier
 # rc that was never completed, has started, its own uploads cannot be told from
 # foreign ones, so nothing is checked.
+#
+# A final tag on the commit itself is not taken as "published": nothing makes
+# release-stable-32 wait for release-stable-80, so the tag can be there before
+# the crates are. With it as the baseline the plan would add nothing to itself
+# and the registry would never be asked.
 check_versions_free() { # check_versions_free <branch> <commit> <registry>
 	local branch=$1 commit=$2 registry=$3 context own introduced taken count
 	context=$(publish_context "$registry") || return 1
@@ -296,7 +312,8 @@ check_versions_free() { # check_versions_free <branch> <commit> <registry>
 		return 0
 	fi
 
-	find_published_baseline "$branch" "$commit" "$context" || return 1
+	# Without a parent there is no earlier final tag either: the lookup finds none.
+	find_published_baseline "$branch" "$commit" "$context" "${commit}^" || return 1
 	if [[ -n "$INCOMPLETE" ]]; then
 		echo "::warning title=Planned versions not checked::The publish from ${INCOMPLETE} to ${registry} did not complete (record: ${INCOMPLETE_STATE}). What it uploaded cannot be told from versions taken by another release line."
 		return 0

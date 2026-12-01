@@ -88,8 +88,11 @@ The final tag, the tested binaries and the published crate sources are all commi
   of 22 cancel each other's gate, also across release lines.
 - **Publish record.** 80 records on C that its crates were published: commit status `release/crates-published`
   (`release/crates-published-staging` for staging.crates.io), `pending` when the publish starts, then `success`
-  or `failure`. Like the verdict it only counts when posted by the release App. Dry runs record nothing. The
-  logic that reads it is in `.github/scripts/crates/publish-record.sh`.
+  or `failure`. Like the verdict it only counts when posted by the release App. Dry runs record nothing. A run
+  that ends before its `Publish crates` step uploaded nothing and puts the record back as it was; where there
+  was none it posts `error`, which reads as no record. A failed 80 is started again with a new dispatch or
+  "Re-run all jobs": its publish job refuses "Re-run failed jobs", which would skip the checks and the record.
+  The logic that reads the record is in `.github/scripts/crates/publish-record.sh`.
 - **Re-running 15.** After a fix is backported, 15 runs again before the next rc. It plans from the newest
   published `Plan.toml`, so plans that were merged but never published are redone instead of bumped on top. What
   is published comes from the publish record: the newest rc commit of the line recorded as `success`, otherwise
@@ -100,7 +103,12 @@ The final tag, the tested binaries and the published crate sources are all commi
   prepared since the last backport. It also refuses when a version the plan introduces is already on
   crates.io although this line has not published it: another release line took it between 15 and 80, and
   `parity-publish` would skip that crate silently (it reads crates.io for that, also when it uploads to
-  staging). Then 15 has to run again (it plans the next free version), followed by a new rc and 22.
+  staging). Then 15 has to run again (it plans the next free version), followed by a new rc and 22. A final tag
+  on C itself does not count as "published" here: 32 does not wait for 80, so the tag can be there first.
+- **Release notes.** The draft is rendered from the prdocs in `prdoc/<release>` on C, which 15 moves there
+  (the branch-off does for a new line). 11 warns when there are none, and 22 fails its `check-release-notes`
+  job right at the start. Nothing waits for that job, so an early rc can still be built and gated; it gets no
+  draft.
 
 Deb and RPM packages for the `release` distribution go to `s3://releases-package-repos` (public, served at
 `releases.parity.io/{deb,rpm}`). Staging goes to `s3://staging-package-repos`, so test packages never land in the
@@ -137,5 +145,5 @@ westend, asset-hub-westend, bridge-hub-westend, collectives-westend, coretime-we
 
 - Scripts are sourced with `. ./.github/scripts/common/lib.sh`, which resolves into the polkadot-sdk checkout at the workspace root
 - Functions use positional arguments (`$1`, `$2`) with comments documenting expected inputs
-- GitHub API calls use `$GITHUB_RELEASE_TOKEN` or `$GITHUB_PR_TOKEN`
+- GitHub API calls: this repo's scripts (`guard/`, `crates/`) and the workflow steps use `gh` with `GH_TOKEN`. The helpers in polkadot-sdk's `lib.sh` read `$GITHUB_TOKEN`, a few older ones `$GITHUB_RELEASE_TOKEN` or `$GITHUB_PR_TOKEN`
 - S3 URLs follow pattern: `https://releases.parity.io/<binary>/<version>/<target>/<artifact>`

@@ -9,11 +9,14 @@
 # The one thing it writes to polkadot-sdk is the publish record: the commit status
 # `release/crates-published` on the rc commit (`release/crates-published-staging`
 # for staging.crates.io), `pending` when the publish starts, then `success` or
-# `failure`. release-stable-15 reads it to know which plan is published. A dry run
-# records nothing.
+# `failure`. A run that ends before its 'Publish crates' step uploaded nothing and
+# puts the record back as it was. release-stable-15 reads the record to know which
+# plan is published. A dry run records nothing.
 #
 # A run that fails or is cancelled can be started again with the same tag: versions
-# that are already on crates.io are skipped. staging.crates.io differs, because
+# that are already on crates.io are skipped. Dispatch it again or use "Re-run all
+# jobs"; "Re-run failed jobs" is refused, because it would publish without the
+# checks and the record of start-publish. staging.crates.io differs, because
 # parity-publish looks for existing versions on crates.io only. There a second run
 # needs `publish_jobs`: the parallel mode passes over a crate the registry refuses
 # as already uploaded, the sequential one stops at it.
@@ -64,8 +67,10 @@ on:
 permissions:
   contents: read
 
-# Two runs for the same rc would publish the same crates against each other and
-# write the publish record in turns.
+# Two runs for the same tag would publish the same crates against each other and
+# write the publish record in turns. A commit can have more than one tag (two rcs,
+# or the rc and the final tag), and the commit is not known here: the publish-crates
+# job has a second group, keyed on the commit.
 concurrency:
   group: release-stable-80-${{ inputs.release_tag }}
   cancel-in-progress: false
@@ -104,16 +109,25 @@ jobs:
         run: cat .github/env >> "$GITHUB_OUTPUT"
 
   # Checks that the commit can be published from, then opens the publish record.
-  # Nothing from the checkout is run here: only git data is read. It waits for
-  # set-image so that the record is opened as late as possible: a run that fails
-  # after this job counts as a publish that did not complete.
+  # Nothing from the checkout is run here: only git data is read, which is why the
+  # record is opened here and not in publish-crates, next to the publish itself:
+  # that job builds the checkout, and the App key stays out of it. It waits for
+  # set-image so that the record is opened as late as possible. What a run that
+  # fails after this job leaves in the record is decided by record-publish.
   start-publish:
     needs: [ guard, set-image ]
     runs-on: ubuntu-latest
     # The App key is a secret of this environment.
     environment: release
     outputs:
-      context: ${{ steps.context.outputs.context }}
+      context: ${{ steps.record.outputs.context }}
+      # What the record said before this run opened it: record-publish puts that
+      # back when the run ends without having uploaded anything.
+      previous: ${{ steps.record.outputs.previous }}
+      # The attempt of this run that did the checks and opened the record. "Re-run
+      # failed jobs" does not run this job again and keeps the outputs of the
+      # attempt that did.
+      opened_in_attempt: ${{ github.run_attempt }}
     defaults:
       run:
         shell: bash
@@ -185,15 +199,26 @@ jobs:
 
           check_versions_free "$STABLE_BRANCH" "$GUARD_SHA" "$REGISTRY"
 
-      - name: Name the publish record
-        id: context
+      # The record as it is before this run touches it.
+      - name: Read the publish record
+        id: record
         env:
+          GH_TOKEN: ${{ github.token }}
+          # Numeric user id of the release App's bot: only its records count.
+          RELEASE_AUTOMATION_APP_BOT_ID: ${{ vars.RELEASE_AUTOMATION_APP_BOT_ID }}
+          GUARD_SHA: ${{ needs.guard.outputs.sha }}
           REGISTRY: ${{ inputs.registry }}
         run: |
           set -euo pipefail
           . release-automation/.github/scripts/crates/publish-record.sh
 
-          echo "context=$(publish_context "$REGISTRY")" >> "$GITHUB_OUTPUT"
+          context=$(publish_context "$REGISTRY")
+          previous=$(publish_state "$GUARD_SHA" "$context")
+          echo "Record ${context} on ${GUARD_SHA}: ${previous}"
+          {
+            echo "context=${context}"
+            echo "previous=${previous}"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Generate a commit status token for polkadot-sdk
         if: ${{ !inputs.dry_run }}
@@ -215,7 +240,7 @@ jobs:
           GUARD_SHA: ${{ needs.guard.outputs.sha }}
           RELEASE_TAG: ${{ inputs.release_tag }}
           REGISTRY: ${{ inputs.registry }}
-          CONTEXT: ${{ steps.context.outputs.context }}
+          CONTEXT: ${{ steps.record.outputs.context }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           gh api --method POST "repos/paritytech/polkadot-sdk/statuses/${GUARD_SHA}" \
@@ -229,8 +254,19 @@ jobs:
     needs: [ guard, set-image, start-publish ]
     runs-on: parity-large
     environment: release
+    # The workflow's own group is keyed on the tag. This one is keyed on the commit,
+    # so two runs that publish the same commit under different tags do not upload
+    # at the same time: the second one waits here.
+    concurrency:
+      group: release-stable-80-publish-${{ needs.guard.outputs.sha }}
+      cancel-in-progress: false
     container:
       image: ${{ needs.set-image.outputs.IMAGE }}
+    outputs:
+      # Outcome of the 'Publish crates' step. `skipped` means the job ended before
+      # it, so nothing was uploaded. Empty when the job never got to run its steps
+      # or its runner was lost: then it is not known how far it got.
+      publish_step: ${{ steps.publish.outcome }}
     defaults:
       run:
         shell: bash
@@ -240,6 +276,21 @@ jobs:
         env:
           GUARD_SHA: ${{ needs.guard.outputs.sha }}
         run: '[[ "$GUARD_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::No verified SHA from the release guard"; exit 1; }'
+
+      # "Re-run failed jobs" starts this job without start-publish: the checks would
+      # be those of the earlier attempt and the publish record would not be opened,
+      # so a publish that then breaks off would leave no trace in it. A dry run
+      # records nothing and can be re-run that way.
+      - name: Assert this attempt opened the publish record
+        if: ${{ !inputs.dry_run }}
+        env:
+          OPENED_IN_ATTEMPT: ${{ needs.start-publish.outputs.opened_in_attempt }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          if [[ "$OPENED_IN_ATTEMPT" != "$RUN_ATTEMPT" ]]; then
+            echo "::error title=Re-run all jobs::This is attempt ${RUN_ATTEMPT} of the run, and the checks and the publish record are those of attempt ${OPENED_IN_ATTEMPT:-unknown}. Nothing was published by this attempt. Use 'Re-run all jobs', or dispatch the workflow again with the same tag."
+            exit 1
+          fi
 
       - name: Checkout polkadot-sdk at the verified commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -299,7 +350,9 @@ jobs:
 
       # --allow-dirty: the manifests were rewritten above and are not committed.
       # cargo still records the rc commit in each crate's .cargo_vcs_info.json.
+      # record-publish reads this step's outcome, see the job's outputs.
       - name: Publish crates
+        id: publish
         env:
           PARITY_PUBLISH_CRATESIO_TOKEN: ${{ secrets.CRATES_IO_API_TOKEN }}
           PARITY_PUBLISH_STAGING_CRATESIO_TOKEN: ${{ secrets.STAGING_CRATES_IO_API_TOKEN }}
@@ -381,9 +434,14 @@ jobs:
             Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
 
   # Closes the publish record. Runs whenever it was opened, so a cancelled run or
-  # a failed job does not leave the commit pending: anything but a completed
-  # publish is recorded as a failure, which release-stable-15 reads as "finish
-  # this publish first".
+  # a failed job does not leave the commit pending:
+  #   * every crate published: `success`;
+  #   * the run ended before its 'Publish crates' step (parity-publish did not
+  #     install, the manifests did not build, the run was cancelled in time):
+  #     nothing was uploaded, and the record goes back to what it was before
+  #     start-publish opened it;
+  #   * anything else, including a job whose progress is not known: `failure`,
+  #     which release-stable-15 reads as "finish this publish first".
   record-publish:
     needs: [ guard, start-publish, publish-crates ]
     if: ${{ always() && !inputs.dry_run && needs.start-publish.result == 'success' }}
@@ -414,12 +472,30 @@ jobs:
           RELEASE_TAG: ${{ inputs.release_tag }}
           REGISTRY: ${{ inputs.registry }}
           CONTEXT: ${{ needs.start-publish.outputs.context }}
+          PREVIOUS: ${{ needs.start-publish.outputs.previous }}
+          OPENED_IN_ATTEMPT: ${{ needs.start-publish.outputs.opened_in_attempt }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
           PUBLISH_RESULT: ${{ needs.publish-crates.result }}
+          PUBLISH_STEP: ${{ needs.publish-crates.outputs.publish_step }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           if [[ "$PUBLISH_RESULT" == "success" ]]; then
             state=success
             description="Crates of ${RELEASE_TAG} are published to ${REGISTRY}"
+          elif [[ "$OPENED_IN_ATTEMPT" != "$RUN_ATTEMPT" ]]; then
+            # "Re-run failed jobs" after a publish that did not complete: the record
+            # was opened by an earlier attempt, and publish-crates refuses to run
+            # without start-publish, so this attempt uploaded nothing. The record
+            # stays as that attempt left it. (When only this job had failed, the
+            # publish result is still `success` and is recorded above.)
+            echo "::notice::Attempt ${RUN_ATTEMPT} published nothing and did not open the publish record: it stays as attempt ${OPENED_IN_ATTEMPT:-unknown} left it."
+            exit 0
+          elif [[ "$PUBLISH_STEP" == "skipped" && "$PREVIOUS" =~ ^(none|pending|success|failure)$ ]]; then
+            # A status cannot be deleted. Where there was no record, `error` takes
+            # its place: publish-record.sh reads it as none.
+            state=$PREVIOUS
+            [[ "$state" != none ]] || state=error
+            description="Run ended before publishing ${RELEASE_TAG} to ${REGISTRY}: record left as it was (${PREVIOUS})"
           else
             state=failure
             description="Crates publish of ${RELEASE_TAG} to ${REGISTRY} did not complete (${PUBLISH_RESULT})"

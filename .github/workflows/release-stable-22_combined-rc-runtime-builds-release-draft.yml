@@ -84,6 +84,49 @@ jobs:
       # This workflow produces the verdict.
       require_e2e_gate: false
 
+  # The release draft is rendered from the prdocs in prdoc/<release>. They get
+  # there with release-stable-15 (with the branch-off, for a new line). Without
+  # them the draft job fails, and it only runs after the builds and the gate, some
+  # two hours in. This job says so when the run starts.
+  #
+  # Nothing waits for it: an rc that was tagged early, to test the builds or the
+  # gate, is still built and gated. It just gets no draft.
+  check-release-notes:
+    needs: [guard]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Assert the guard ran
+        env:
+          GUARD_SHA: ${{ needs.guard.outputs.sha }}
+        run: '[[ "$GUARD_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::No verified SHA from the release guard"; exit 1; }'
+
+      - name: Checkout the prdocs at the verified commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: paritytech/polkadot-sdk
+          ref: ${{ needs.guard.outputs.sha }}
+          sparse-checkout: prdoc
+          persist-credentials: false
+
+      - name: Check that the release has prdocs
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          # The folder release-stable-30 reads: the tag without `polkadot-` and `-rcN`.
+          release=${RELEASE_TAG#polkadot-}
+          release=${release%-rc*}
+
+          shopt -s nullglob
+          prdocs=(prdoc/"$release"/pr_*.prdoc)
+          if ((${#prdocs[@]} == 0)); then
+            echo "::error title=No release draft from this run::prdoc/${release} has no prdocs on the commit of ${RELEASE_TAG}, so the release draft cannot be created: its job will fail once the builds and the gate are done. Run release-stable-15 for ${release}, merge its pull request, tag a new rc and run this workflow for it. To only test the builds or the gate, let this run continue."
+            exit 1
+          fi
+          echo "prdoc/${release} has ${#prdocs[@]} prdocs for the release notes"
+
   build-runtimes-flow:
     if: ${{ inputs.no_runtimes == false }}
     needs: [guard]
@@ -253,7 +296,7 @@ jobs:
     # Bump the pin when the gate's workflow file changes upstream: the file pinned here
     # drives scripts taken from main, and the two can drift apart. Keep it the same as
     # in release-01_combined-flow.yml.
-    uses: paritytech/polkadot-pop-e2e/.github/workflows/release-gate.yml@f1a554907ec115029b7c4a63818cfc2a9da30af0
+    uses: paritytech/polkadot-pop-e2e/.github/workflows/release-gate.yml@ea859c3841b6377ebd72dce1212e0630db7ca690
     with:
       advisory: false
       environment: westend

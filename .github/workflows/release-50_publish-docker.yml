@@ -196,7 +196,10 @@ jobs:
         run: |
           weekly_tag="${{ needs.validate-inputs.outputs.weekly_release_tag }}"
 
-          commit=$(git rev-parse --short HEAD) && \
+          # A fixed length: by default git sizes the short hash by the number of objects
+          # in the clone, so a shallow checkout gives 7 characters. The weekly images
+          # have always been tagged with 11, which is also what `polkadot --version` prints.
+          commit=$(git rev-parse --short=11 HEAD) && \
           echo "commit=${commit}" >> $GITHUB_OUTPUT
 
           rc_suffix=$(echo $weekly_tag | sed -n 's/.*\(-rc[0-9]\+\)/\1/p')
