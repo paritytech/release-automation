@@ -76,7 +76,6 @@ jobs:
         with:
           repository: paritytech/polkadot-sdk
           ref: ${{ needs.validate-inputs.outputs.stable_branch }}
-          fetch-depth: 0
           token: ${{ steps.generate_write_token.outputs.token }}
 
       - name: Import gpg keys
@@ -107,6 +106,14 @@ jobs:
           echo "$version"
           echo "version=$version" >> $GITHUB_OUTPUT
 
+          # get_latest_rc_tag reads the local tags and the checkout brings none, so
+          # fetch the rc tags of this version. Skipped for the first rc: a wildcard
+          # that matches no tag makes `git fetch --depth` fail.
+          rc_tags=$(git ls-remote --tags --refs origin "refs/tags/${version}-rc*")
+          if [ -n "$rc_tags" ]; then
+            git fetch --no-tags --depth 1 origin "+refs/tags/${version}-rc*:refs/tags/${version}-rc*"
+          fi
+
           last_rc=$(get_latest_rc_tag $version polkadot)
 
           if [ -n "$last_rc" ]; then
@@ -116,6 +123,31 @@ jobs:
           else
             echo "new_tag=$version-rc1" >> $GITHUB_OUTPUT
             echo "first_rc=true" >> $GITHUB_OUTPUT
+          fi
+
+      # release-stable-15 moves every prdoc into the release folder when it prepares
+      # the crates release. One at top level was merged after its last run (or it
+      # never ran), so release-stable-80 will refuse to publish crates from this rc.
+      # Only a warning: an early rc for testing does not need the crates prepared.
+      #
+      # The release draft is rendered from the prdocs in the release folder, so
+      # without any there release-stable-22 cannot create it. Also only a warning,
+      # for the same reason; release-stable-22 reports it again when it starts.
+      - name: Warn if the crates release is not prepared on this commit
+        env:
+          RC_TAG: ${{ steps.compute_tag.outputs.new_tag }}
+        run: |
+          shopt -s nullglob
+          unprepared=(prdoc/pr_*.prdoc)
+          if ((${#unprepared[@]} > 0)); then
+            echo "::warning title=Crates release not prepared::${RC_TAG} is tagged on a commit with ${#unprepared[@]} prdoc(s) that release-stable-15 has not planned yet. Crates cannot be published from this rc: run release-stable-15, merge its pull request and tag the next rc."
+          fi
+
+          release=${RC_TAG#polkadot-}
+          release=${release%-rc*}
+          notes=(prdoc/"$release"/pr_*.prdoc)
+          if ((${#notes[@]} == 0)); then
+            echo "::warning title=No prdocs for the release notes::prdoc/${release} has no prdocs on the commit ${RC_TAG} is tagged on. release-stable-22 can build and gate this rc, but cannot create its release draft: run release-stable-15 for ${release}, merge its pull request and tag the next rc."
           fi
 
       - name: Apply new tag

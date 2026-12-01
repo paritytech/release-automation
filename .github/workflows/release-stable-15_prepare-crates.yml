@@ -245,14 +245,17 @@ jobs:
           # branch, and older pip (before 23.0.1) rejects the flag but ignores the variable.
           PIP_BREAK_SYSTEM_PACKAGES=1 pip install git+https://github.com/paritytech/pgpkms.git@dc30e487d47f53d069831a4306377a3ec32638ae
 
-      # Full history and tags: the last final tag of the line decides what the
+      # The commit graph and the tags: the last final tag of the line decides what the
       # crates list covers and whether NODE_VERSION and spec_version still need a bump.
+      # blob:none leaves out the file contents of the history, which is nearly all of
+      # the download; git fetches the few old files the steps below read on demand.
       - name: Checkout polkadot-sdk stable branch
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: paritytech/polkadot-sdk
           ref: ${{ needs.validate-inputs.outputs.STABLE_BRANCH }}
           fetch-depth: 0
+          filter: blob:none
           persist-credentials: false
 
       - name: Import GPG keys

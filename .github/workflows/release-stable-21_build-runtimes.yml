@@ -60,6 +60,8 @@ jobs:
     uses: ./.github/workflows/release-guard.yml
     with:
       release_tag: ${{ inputs.release_tag }}
+      # Builds the runtimes that the e2e gate tests, so no verdict exists yet.
+      require_e2e_gate: false
 
   build-runtimes:
     needs: [guard]
@@ -71,5 +73,6 @@ jobs:
        chain: ${{ inputs.chain }}
        runtime_dir: ${{ inputs.runtime_dir }}
        sha: ${{ needs.guard.outputs.sha }}
+       release_tag: ${{ inputs.release_tag }}
     permissions:
       contents: read
