@@ -38,7 +38,6 @@ jobs:
           with:
             repository: paritytech/polkadot-sdk
             ref: ${{ inputs.weekly_release_tag }}
-            fetch-depth: 0
 
         - name: Install tooling
           run: |
@@ -85,12 +84,12 @@ jobs:
       matrix: ${{ fromJSON(needs.find-runtimes.outputs.runtime) }}
 
     steps:
+      # srtool records `git describe --tags` in its digest. A checkout by tag name
+      # keeps that tag, so the history is not needed for it.
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           repository: paritytech/polkadot-sdk
           ref: ${{ inputs.weekly_release_tag }}
-          fetch-depth: 0
-
 
       - name: Workaround for permissions issue due to uid/gid mismatch in the srtool container
         run: |

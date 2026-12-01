@@ -188,7 +188,6 @@ jobs:
         with:
           repository: paritytech/polkadot-sdk
           ref: ${{ needs.validate-inputs.outputs.weekly_release_tag }}
-          fetch-depth: 0
 
       - name: Fetch weekly rc commit and tag
         # if: ${{ env.IMAGE_TYPE == 'rc' }}

@@ -24,6 +24,9 @@ on:
         description: Commit SHA verified by release-guard. Every checkout uses it instead of the tag
         required: true
         type: string
+      release_tag:
+        description: Tag that release-guard verified to point at `sha`. Only named in the srtool digest, never checked out
+        type: string
     outputs:
       published_runtimes:
         value: ${{ jobs.find-runtimes.outputs.runtime }}
@@ -49,7 +52,6 @@ jobs:
           with:
             repository: paritytech/polkadot-sdk
             ref: ${{ inputs.sha }}
-            fetch-depth: 0
 
         - name: Install tooling
           run: |
@@ -107,7 +109,15 @@ jobs:
         with:
           repository: paritytech/polkadot-sdk
           ref: ${{ inputs.sha }}
-          fetch-depth: 0
+
+      # srtool records `git describe --tags` in its digest, and a checkout by SHA
+      # brings no tags. The guard verified that this tag points at the commit, so it
+      # is created here instead of fetching the history and every tag for it.
+      - name: Name the release tag for the srtool digest
+        if: inputs.release_tag != ''
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: git tag "$RELEASE_TAG" HEAD
 
       - name: Srtool build
         id: srtool_build

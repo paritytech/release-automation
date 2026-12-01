@@ -73,5 +73,6 @@ jobs:
        chain: ${{ inputs.chain }}
        runtime_dir: ${{ inputs.runtime_dir }}
        sha: ${{ needs.guard.outputs.sha }}
+       release_tag: ${{ inputs.release_tag }}
     permissions:
       contents: read
