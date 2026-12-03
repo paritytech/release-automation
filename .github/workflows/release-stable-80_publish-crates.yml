@@ -329,15 +329,19 @@ jobs:
           cargo check --workspace --all-targets 2>&1
           echo "Workspace compiles successfully"
 
+      # cargo reads its configuration from $CARGO_HOME, and only falls back to
+      # ~/.cargo when that is not set. The build image sets it (/usr/local/cargo)
+      # and the job's HOME is /github/home, so a file in ~/.cargo is never read.
       - name: Configure cargo registry
         env:
           REGISTRY: ${{ inputs.registry }}
         run: |
           echo "Configuring cargo for $REGISTRY..."
-          mkdir -p ~/.cargo
+          cargo_home=${CARGO_HOME:-$HOME/.cargo}
+          mkdir -p "$cargo_home"
 
           if [ "$REGISTRY" = "staging.crates.io" ]; then
-            cat >> ~/.cargo/config.toml << 'EOF'
+            cat >> "$cargo_home/config.toml" << 'EOF'
           [registries.staging]
           index = "sparse+https://index.staging.crates.io/"
           EOF
@@ -346,7 +350,7 @@ jobs:
           fi
 
           echo "Cargo config:"
-          cat ~/.cargo/config.toml || echo "(using defaults)"
+          cat "$cargo_home/config.toml" || echo "(using defaults)"
 
       # --allow-dirty: the manifests were rewritten above and are not committed.
       # cargo still records the rc commit in each crate's .cargo_vcs_info.json.
