@@ -77,6 +77,12 @@ jobs:
               MATRIX=$(find_runtimes | tee runtimes_list.json)
               echo $MATRIX
               echo "runtime=$MATRIX" >> $GITHUB_OUTPUT
+            elif [ "$CHAIN" == "e2e-gate" ]; then
+              # The runtimes the e2e gate upgrades its Westend fork to: relay chain,
+              # Asset Hub and People. The same entries find_runtimes gives for them.
+              GATE_MATRIX='{"include":[{"chain":"westend","crate":"westend-runtime","runtime_dir":"polkadot/runtime/westend"},{"chain":"asset-hub-westend","crate":"asset-hub-westend-runtime","runtime_dir":"cumulus/parachains/runtimes/assets/asset-hub-westend"},{"chain":"people-westend","crate":"people-westend-runtime","runtime_dir":"cumulus/parachains/runtimes/people/people-westend"}]}'
+              echo "$GATE_MATRIX"
+              echo "runtime=${GATE_MATRIX}" >> "$GITHUB_OUTPUT"
             else
               if [ -n "$RUNTIME_DIR" ]; then
                 # Create a custom matrix with specific chain and runtime_dir

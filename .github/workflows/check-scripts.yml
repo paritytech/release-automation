@@ -1,8 +1,8 @@
 name: Check scripts
 
 # Build logic lives in polkadot-sdk. This repo keeps only pipeline-lib.sh, the guard
-# and the crates publish record, so the forked copies removed in
-# release-engineering#314 cannot creep back.
+# and the crates helpers (the publish record and the e2e gate scope report), so
+# the forked copies removed in release-engineering#314 cannot creep back.
 
 on:
   pull_request:

@@ -39,6 +39,56 @@ jobs:
           echo "version=${INPUT_VERSION}" >> $GITHUB_OUTPUT
           echo "stable_branch=${stable_branch}" >> $GITHUB_OUTPUT
 
+  # Says whether the e2e gate can execute what this release changes. That decides
+  # how a crates-only release is gated: it ships no binaries, so the gate is run
+  # for it on its own (release-stable-22 with `e2e_gate_only`) when a changed crate
+  # is part of what the gate runs, and left out (`skip_e2e_gate`) when none is.
+  #
+  # Advisory. It reads the branch tip, as tag_rc does, in a job of its own that
+  # has no secrets and no token for polkadot-sdk, and it cannot fail the run.
+  e2e-gate-scope:
+    needs: [ validate-inputs ]
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout polkadot-sdk stable branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: paritytech/polkadot-sdk
+          ref: ${{ needs.validate-inputs.outputs.stable_branch }}
+          persist-credentials: false
+
+      # release-automation at the commit of this run, next to the tree it inspects.
+      - name: Checkout the scope helper
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: release-automation
+          sparse-checkout: .github/scripts/crates
+          persist-credentials: false
+
+      # Preinstalled on GitHub's Ubuntu images; installed only if missing.
+      - name: Install PyYAML
+        run: python3 -c 'import yaml' 2>/dev/null || { sudo apt-get update && sudo apt-get install -y python3-yaml; }
+
+      # Only the manifests are read: no dependency is resolved or downloaded and
+      # nothing of the checkout is built or run.
+      - name: Report the e2e gate scope
+        shell: bash
+        env:
+          VERSION: ${{ needs.validate-inputs.outputs.version }}
+        run: |
+          set -euo pipefail
+          release=${VERSION#polkadot-}
+
+          cargo metadata --no-deps --format-version 1 --offline > "${RUNNER_TEMP}/metadata.json"
+          python3 release-automation/.github/scripts/crates/e2e-gate-scope.py \
+            --metadata "${RUNNER_TEMP}/metadata.json" \
+            --prdocs "prdoc/${release}" \
+            --release "$release" \
+            --commit "$(git rev-parse HEAD)"
+
   tag_rc:
     needs: [ validate-inputs ]
     runs-on: ubuntu-latest

@@ -38,7 +38,7 @@ on:
   workflow_call:
     inputs:
       chain:
-        description: The chain to use
+        description: "The chain to use: `all`, one chain (with its runtime_dir), or `e2e-gate` for the three runtimes the e2e gate upgrades (westend, asset-hub-westend, people-westend)"
         default: all
         required: true
         type: string

@@ -33,6 +33,12 @@ on:
         description: Tag matching the actual release candidate with the format polkadot-stableYYMM(-X)-rcY or polkadot-stableYYMM(-X)
         required: true
         type: string
+      # Named so that leaving it out, as a dispatch of this workflow does, builds
+      # everything.
+      exclude_e2e_gate_binaries:
+        description: Leave out polkadot and polkadot-parachain for linux x86_64, the binaries the e2e gate runs. release-stable-22 sets it, because it builds those two itself so that the gate can start as soon as they are done
+        default: false
+        type: boolean
 
 jobs:
   # Verifies the tag and pins it to a commit. Every build checks out the guard's
@@ -46,7 +52,7 @@ jobs:
 
   build-polkadot-binary:
     needs: [guard]
-    if: ${{ inputs.binary == 'polkadot' || inputs.binary == 'all' }}
+    if: ${{ !inputs.exclude_e2e_gate_binaries && (inputs.binary == 'polkadot' || inputs.binary == 'all') }}
     uses: "./.github/workflows/release-stable-reusable-rc-build.yml"
     with:
       binary: '["polkadot", "polkadot-prepare-worker", "polkadot-execute-worker"]'
@@ -63,7 +69,7 @@ jobs:
 
   build-polkadot-parachain-binary:
     needs: [guard]
-    if: ${{ inputs.binary == 'polkadot-parachain' || inputs.binary == 'all' }}
+    if: ${{ !inputs.exclude_e2e_gate_binaries && (inputs.binary == 'polkadot-parachain' || inputs.binary == 'all') }}
     uses: "./.github/workflows/release-stable-reusable-rc-build.yml"
     with:
       binary: '["polkadot-parachain"]'

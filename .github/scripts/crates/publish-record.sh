@@ -7,7 +7,8 @@
 # paritytech/polkadot-sdk: `pending` when the publish starts, `success` once
 # every crate is on the registry, `failure` when the run ended before that. A
 # run that ended before it uploaded anything puts the record back as it was,
-# with `error` standing for "no record" (see publish_state). The context is
+# with `error` standing for "no record" (see publish_state and
+# record_without_opening). The context is
 # `release/crates-published`, or `release/crates-published-staging` for
 # rehearsals on staging.crates.io. As with the e2e gate verdict, only statuses
 # posted by the release App count: anyone with status write on polkadot-sdk can
@@ -67,18 +68,7 @@ publish_context() { # publish_context <crates.io | staging.crates.io>
 # record to put back: nothing was uploaded, and a status cannot be deleted.
 publish_state() { # publish_state <commit sha> <context>
 	local statuses state
-	if [[ ! "${RELEASE_AUTOMATION_APP_BOT_ID:-}" =~ ^[0-9]+$ ]]; then
-		record_error "Publish record not configured" \
-			"vars.RELEASE_AUTOMATION_APP_BOT_ID must hold the numeric user id of the release App's bot, got '${RELEASE_AUTOMATION_APP_BOT_ID:-unset}'."
-		return 1
-	fi
-
-	# Newest first. The record is among the last statuses posted on an rc commit,
-	# so the first page is enough.
-	if ! statuses=$(gh api "repos/${PUBLISH_RECORD_REPO}/commits/$1/statuses?per_page=100"); then
-		record_error "GitHub API error" "Could not list the commit statuses of $1 in ${PUBLISH_RECORD_REPO}"
-		return 1
-	fi
+	statuses=$(commit_statuses "$1") || return 1
 	if ! state=$(jq -r --arg context "$2" --argjson bot "$RELEASE_AUTOMATION_APP_BOT_ID" \
 		'[.[] | select(.context == $context and .creator.id == $bot)] | max_by(.id) | .state // "none"
 			| if . == "error" then "none" else . end' <<<"$statuses"); then
@@ -86,6 +76,57 @@ publish_state() { # publish_state <commit sha> <context>
 		return 1
 	fi
 	echo "$state"
+}
+
+# Prints the commit statuses of a commit as the API lists them, newest first.
+# The record is among the last statuses posted on an rc commit, so the first
+# page is enough. Fails without the id of the App's bot: whoever reads the
+# answer has to tell the App's statuses from everybody else's.
+commit_statuses() { # commit_statuses <commit sha>
+	if [[ ! "${RELEASE_AUTOMATION_APP_BOT_ID:-}" =~ ^[0-9]+$ ]]; then
+		record_error "Publish record not configured" \
+			"vars.RELEASE_AUTOMATION_APP_BOT_ID must hold the numeric user id of the release App's bot, got '${RELEASE_AUTOMATION_APP_BOT_ID:-unset}'."
+		return 1
+	fi
+	if ! gh api "repos/${PUBLISH_RECORD_REPO}/commits/$1/statuses?per_page=100"; then
+		record_error "GitHub API error" "Could not list the commit statuses of $1 in ${PUBLISH_RECORD_REPO}"
+		return 1
+	fi
+}
+
+# Decides what a run of release-stable-80 that uploaded nothing leaves in the
+# publish record. Such a run opened the record with a `pending` status and ended
+# before its 'Publish crates' step, so the record should read as if the run had
+# not been there. <opened id> is the id the API gave that `pending` status. Ids
+# only grow, so they tell what was written before it and what after.
+#
+# Prints one line:
+#   restore <state>  nothing was written after this run opened the record:
+#                    <state> is what it said before (pending, success, failure
+#                    or none). Read now, not remembered from before the opening,
+#                    so a publish that finished in between counts.
+#   leave <state>    something was, by another run that publishes the same
+#                    commit under another tag. That entry is the newest and
+#                    stands as it is: an older state on top would hide it.
+#
+# `error` reads as none, as in publish_state.
+record_without_opening() { # record_without_opening <commit sha> <context> <opened id>
+	local statuses decision
+	if [[ ! "$3" =~ ^[0-9]+$ ]]; then
+		record_error "Unknown status id" "'$3' is not the id of the status that opened the publish record"
+		return 1
+	fi
+	statuses=$(commit_statuses "$1") || return 1
+	if ! decision=$(jq -r --arg context "$2" --argjson bot "$RELEASE_AUTOMATION_APP_BOT_ID" --argjson opened "$3" \
+		'def shown: (.state // "none") | if . == "error" then "none" else . end;
+			[.[] | select(.context == $context and .creator.id == $bot)] as $record
+			| ([$record[] | select(.id > $opened)] | max_by(.id)) as $after
+			| ([$record[] | select(.id < $opened)] | max_by(.id)) as $before
+			| if $after then "leave \($after | shown)" else "restore \($before | shown)" end' <<<"$statuses"); then
+		record_error "GitHub API error" "Unexpected answer when listing the commit statuses of $1"
+		return 1
+	fi
+	echo "$decision"
 }
 
 # Prints the nearest final tag of a release line that is reachable from a ref,

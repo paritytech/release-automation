@@ -302,6 +302,96 @@ new_case
 expect_fail "an unknown registry has no record" 'publish_context example.org' "Unknown registry"
 end_case
 
+# --- record_without_opening --------------------------------------------------
+
+# What a run that uploaded nothing leaves in the record. It opened the record
+# with the status 30.
+readonly WITHOUT_30='record_without_opening "$(git rev-parse HEAD)" '"${CONTEXT}"' 30'
+
+new_case
+plan p1 "foo 1.0.0 1.0.1"
+record p1 "30 ${APP_BOT_ID} pending"
+expect "a record that this run was the first to open goes back to none" "$WITHOUT_30" "restore none"
+end_case
+
+new_case
+plan p1 "foo 1.0.0 1.0.1"
+record p1 "30 ${APP_BOT_ID} pending" "20 ${APP_BOT_ID} failure" "10 ${APP_BOT_ID} pending"
+expect "an earlier publish that did not complete is put back" "$WITHOUT_30" "restore failure"
+end_case
+
+new_case
+plan p1 "foo 1.0.0 1.0.1"
+record p1 "30 ${APP_BOT_ID} pending" "20 ${APP_BOT_ID} error" "10 ${APP_BOT_ID} pending"
+expect "an earlier run that uploaded nothing either leaves none to put back" "$WITHOUT_30" "restore none"
+end_case
+
+new_case
+plan p1 "foo 1.0.0 1.0.1"
+record p1 "30 ${APP_BOT_ID} pending" "20 ${APP_BOT_ID} pending"
+expect "another run that is still publishing stays pending" "$WITHOUT_30" "restore pending"
+end_case
+
+# The other run finished between this run reading the record (it said pending)
+# and opening it: what counts is what the record says now.
+new_case
+plan p1 "foo 1.0.0 1.0.1"
+record p1 "30 ${APP_BOT_ID} pending" "25 ${APP_BOT_ID} success" "20 ${APP_BOT_ID} pending"
+expect "a publish that finished just before the opening is put back as finished" "$WITHOUT_30" "restore success"
+end_case
+
+new_case
+plan p1 "foo 1.0.0 1.0.1"
+record p1 "40 ${APP_BOT_ID} success" "30 ${APP_BOT_ID} pending" "20 ${APP_BOT_ID} pending"
+expect "another run's result after the opening stands" "$WITHOUT_30" "leave success"
+end_case
+
+new_case
+plan p1 "foo 1.0.0 1.0.1"
+record p1 "40 ${APP_BOT_ID} pending" "30 ${APP_BOT_ID} pending" "20 ${APP_BOT_ID} success"
+expect "another run that opened the record afterwards keeps it" "$WITHOUT_30" "leave pending"
+end_case
+
+new_case
+plan p1 "foo 1.0.0 1.0.1"
+record p1 "50 ${APP_BOT_ID} failure" "40 ${APP_BOT_ID} pending" "30 ${APP_BOT_ID} pending"
+expect "of several entries after the opening the newest is reported" "$WITHOUT_30" "leave failure"
+end_case
+
+new_case
+plan p1 "foo 1.0.0 1.0.1"
+record p1 "40 ${OTHER_ID} success" "30 ${APP_BOT_ID} pending" "20 ${OTHER_ID} failure" "10 ${APP_BOT_ID} success"
+expect "statuses from someone else count neither before nor after" "$WITHOUT_30" "restore success"
+end_case
+
+new_case
+plan p1 "foo 1.0.0 1.0.1"
+record p1 "40 ${APP_BOT_ID} success ${CONTEXT}-staging" "35 ${APP_BOT_ID} failure release/e2e-gate" \
+	"30 ${APP_BOT_ID} pending" "20 ${APP_BOT_ID} failure ${CONTEXT}-staging"
+expect "the staging record and the e2e gate verdict are other records" "$WITHOUT_30" "restore none"
+end_case
+
+new_case
+plan p1 "foo 1.0.0 1.0.1"
+record p1 "30 ${APP_BOT_ID} pending"
+expect_fail "the opening status must be given by its id" \
+	'record_without_opening "$(git rev-parse HEAD)" '"${CONTEXT}"' ""' "Unknown status id"
+expect_calls "... and the API is not asked" "${case_dir}/fixtures/calls" none
+end_case
+
+new_case
+plan p1 "foo 1.0.0 1.0.1"
+record_error_for p1 "HTTP 502"
+expect_fail "an API error gives no decision" "$WITHOUT_30" "GitHub API error"
+end_case
+
+new_case
+plan p1 "foo 1.0.0 1.0.1"
+record p1 "30 ${APP_BOT_ID} pending"
+bot_id=""
+expect_fail "without the App's bot id there is no decision" "$WITHOUT_30" "Publish record not configured"
+end_case
+
 # --- find_published_baseline -------------------------------------------------
 
 patch_line

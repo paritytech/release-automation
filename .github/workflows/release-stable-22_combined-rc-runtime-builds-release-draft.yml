@@ -15,6 +15,16 @@ name: Stable Release - Combined Builds Flow
 # chain) is not gated and leaves an existing verdict as it is, and so does a run
 # with `skip_e2e_gate`: the verdict belongs to the commit, and a rebuild of the
 # same commit does not void it.
+#
+# The gate runs polkadot and polkadot-parachain for linux x86_64. This workflow
+# builds those two itself and leaves the rest to release-stable-20, so the gate
+# starts when they and the runtimes are done, not after the last build.
+#
+# With `e2e_gate_only` nothing else is built: those two binaries and, unless
+# `no_runtimes`, the three runtimes the gate upgrades. Nothing is signed, uploaded
+# or drafted. That is the gate for a crates-only release, which has no binaries of
+# its own to test. release-stable-11 says for every rc whether the gate can
+# execute what the release changes.
 
 on:
   workflow_dispatch:
@@ -73,11 +83,35 @@ on:
         required: true
         type: boolean
         default: false
+      e2e_gate_only:
+        description: Run nothing but the e2e gate, for a crates-only release. Builds only what the gate tests (polkadot and polkadot-parachain for linux x86_64 and, unless no_runtimes, the Westend relay, Asset Hub and People runtimes) and records the verdict. Nothing is signed, uploaded or drafted. binary, chain and runtime_dir are not used
+        required: true
+        type: boolean
+        default: false
 
 jobs:
+  # `e2e_gate_only` runs nothing but the gate and `skip_e2e_gate` leaves the gate
+  # out. The guard waits for this job and everything waits for the guard, so a run
+  # with both stops here.
+  check-inputs:
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Check that the inputs fit together
+        env:
+          E2E_GATE_ONLY: ${{ inputs.e2e_gate_only }}
+          SKIP_E2E_GATE: ${{ inputs.skip_e2e_gate }}
+        run: |
+          if [[ "$E2E_GATE_ONLY" == "true" && "$SKIP_E2E_GATE" == "true" ]]; then
+            echo "::error title=Inputs exclude each other::e2e_gate_only runs nothing but the e2e gate, and skip_e2e_gate leaves the gate out. Untick one of the two."
+            exit 1
+          fi
+          echo "The inputs fit together"
+
   # Fails fast on a bad tag before any build starts. Each called workflow runs
   # the guard again for itself, since each can also be dispatched on its own.
   guard:
+    needs: [check-inputs]
     uses: ./.github/workflows/release-guard.yml
     with:
       release_tag: ${{ inputs.release_tag }}
@@ -90,9 +124,11 @@ jobs:
   # two hours in. This job says so when the run starts.
   #
   # Nothing waits for it: an rc that was tagged early, to test the builds or the
-  # gate, is still built and gated. It just gets no draft.
+  # gate, is still built and gated. It just gets no draft. A run with
+  # `e2e_gate_only` creates no draft, so it has nothing to check.
   check-release-notes:
     needs: [guard]
+    if: ${{ !inputs.e2e_gate_only }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -132,7 +168,8 @@ jobs:
     needs: [guard]
     uses: "./.github/workflows/release-stable-21_build-runtimes.yml"
     with:
-      chain: ${{ inputs.chain }}
+      # `e2e-gate`: only the three runtimes the gate upgrades the fork to.
+      chain: ${{ inputs.e2e_gate_only && 'e2e-gate' || inputs.chain }}
       runtime_dir: ${{ inputs.runtime_dir }}
       release_tag: ${{ inputs.release_tag }}
 
@@ -140,12 +177,60 @@ jobs:
     permissions:
       contents: read
 
+  # polkadot and polkadot-parachain for linux x86_64 are what the e2e gate runs.
+  # They are built here and left out of release-stable-20 below, because a job can
+  # only wait for a called workflow as a whole: built in there, the gate would
+  # start after the slowest build of the release (macOS, which can queue for
+  # hours) instead of after these two.
+  #
+  # In a normal run they are the release binaries, signed, attested and uploaded
+  # like every other build. With `e2e_gate_only` they are built for the gate alone
+  # (`dry_run`): no release environment, no signing, no attestation, no upload.
+  build-polkadot-binary:
+    needs: [guard]
+    if: ${{ inputs.e2e_gate_only || inputs.binary == 'polkadot' || inputs.binary == 'all' }}
+    uses: "./.github/workflows/release-stable-reusable-rc-build.yml"
+    with:
+      binary: '["polkadot", "polkadot-prepare-worker", "polkadot-execute-worker"]'
+      package: polkadot
+      release_tag: ${{ inputs.release_tag }}
+      sha: ${{ needs.guard.outputs.sha }}
+      target: x86_64-unknown-linux-gnu
+      dry_run: ${{ inputs.e2e_gate_only }}
+    secrets: inherit
+    permissions:
+      id-token: write
+      attestations: write
+      contents: read
+
+  build-polkadot-parachain-binary:
+    needs: [guard]
+    if: ${{ inputs.e2e_gate_only || inputs.binary == 'polkadot-parachain' || inputs.binary == 'all' }}
+    uses: "./.github/workflows/release-stable-reusable-rc-build.yml"
+    with:
+      binary: '["polkadot-parachain"]'
+      package: "polkadot-parachain-bin"
+      release_tag: ${{ inputs.release_tag }}
+      sha: ${{ needs.guard.outputs.sha }}
+      target: x86_64-unknown-linux-gnu
+      dry_run: ${{ inputs.e2e_gate_only }}
+    secrets: inherit
+    permissions:
+      id-token: write
+      attestations: write
+      contents: read
+
+  # Every other build of the release: the remaining binaries for linux x86_64, and
+  # all of them for linux arm64 and macOS.
   build-rc-flow:
     needs: [guard]
+    if: ${{ !inputs.e2e_gate_only }}
     uses: "./.github/workflows/release-stable-20_build-rc.yml"
     with:
       binary: ${{ inputs.binary }}
       release_tag: ${{ inputs.release_tag }}
+      # Built by the two jobs above.
+      exclude_e2e_gate_binaries: true
 
     secrets: inherit
     permissions:
@@ -162,7 +247,7 @@ jobs:
   # Every other gate job keys on this job's result, so the scope is written once.
   mark-e2e-pending:
     needs: [guard]
-    if: ${{ inputs.binary == 'all' && !inputs.skip_e2e_gate && (inputs.no_runtimes || inputs.chain == 'all') }}
+    if: ${{ !inputs.skip_e2e_gate && (inputs.e2e_gate_only || (inputs.binary == 'all' && (inputs.no_runtimes || inputs.chain == 'all'))) }}
     runs-on: ubuntu-latest
     # The App key is a secret of this environment.
     environment: release
@@ -201,9 +286,16 @@ jobs:
   # (the engine copies the workers from the directory polkadot sits in), while the
   # build stage uploads one artifact per binary. Collect the linux x86_64 node
   # binaries Westend runs on into a single artifact for the gate.
+  #
+  # It waits for the two builds that produce them and for nothing else, so the
+  # other builds of the release do not hold the gate back.
   bundle-e2e-binaries:
-    needs: [guard, mark-e2e-pending, build-rc-flow]
-    if: ${{ !cancelled() && needs.mark-e2e-pending.result == 'success' && needs.build-rc-flow.result == 'success' }}
+    needs: [guard, mark-e2e-pending, build-polkadot-binary, build-polkadot-parachain-binary]
+    if: >-
+      ${{ !cancelled()
+          && needs.mark-e2e-pending.result == 'success'
+          && needs.build-polkadot-binary.result == 'success'
+          && needs.build-polkadot-parachain-binary.result == 'success' }}
     runs-on: parity-default
     permissions:
       contents: read
@@ -268,7 +360,8 @@ jobs:
   # supplied, and the chains stay on what the fork took from live.
   #
   # BLOCKING: the draft below waits for this job, and its result becomes the verdict
-  # the publishing workflows require.
+  # the publishing workflows require. The verdict is about what the gate ran: it is
+  # recorded when the gate is done, whatever the other builds of this run do.
   #
   # The gate fails, with its own message, when a supplied runtime's spec_version is
   # not above what the chain runs. Such a release cannot be gated with runtimes and
@@ -314,6 +407,9 @@ jobs:
   # forever: anything but a finished gate is recorded as an error. That includes
   # a run whose pending status could not be posted: an earlier verdict is then
   # still on the commit, and this run must not end with it standing.
+  #
+  # It records nothing in one case: a newer gated run has marked the commit
+  # pending in the meantime. The verdict is then that run's to record.
   record-e2e-verdict:
     needs: [guard, mark-e2e-pending, bundle-e2e-binaries, e2e-gate]
     if: ${{ always() && needs.guard.result == 'success' && needs.mark-e2e-pending.result != 'skipped' }}
@@ -345,9 +441,14 @@ jobs:
           BUNDLE_RESULT: ${{ needs.bundle-e2e-binaries.result }}
           GATE_RESULT: ${{ needs.e2e-gate.result }}
           NO_RUNTIMES: ${{ inputs.no_runtimes }}
+          E2E_GATE_ONLY: ${{ inputs.e2e_gate_only }}
+          # Numeric user id of the release App's bot: only its statuses count.
+          APP_BOT_ID: ${{ vars.RELEASE_AUTOMATION_APP_BOT_ID }}
         run: |
           scope="binaries and runtimes"
           [[ "$NO_RUNTIMES" == "true" ]] && scope="binaries only"
+          # The binaries of such a run were built for the gate and are not released.
+          [[ "$E2E_GATE_ONLY" == "true" ]] && scope="${scope}, gate-only run"
 
           if [[ "$GATE_RESULT" == "success" ]]; then
             state=success
@@ -366,6 +467,32 @@ jobs:
             description="E2E gate did not finish for ${RELEASE_TAG}: bundle ${BUNDLE_RESULT}, gate ${GATE_RESULT}"
           fi
 
+          # A newer gated run for this commit marks it pending when it starts, and
+          # from then on the publishing workflows wait for that run. While its
+          # `pending` is the newest status the verdict is that run's to record: this
+          # one on top would let them pass while the newer run is still building.
+          # Anything else on top (this run's own `pending`, a verdict another run
+          # has finished with, nothing at all) is replaced as before.
+          if [[ "$APP_BOT_ID" =~ ^[0-9]+$ ]] &&
+            statuses=$(gh api "repos/paritytech/polkadot-sdk/commits/${GUARD_SHA}/statuses?per_page=100") &&
+            newest=$(jq -r --argjson bot "$APP_BOT_ID" \
+              '[.[] | select(.context == "release/e2e-gate" and .creator.id == $bot)] | max_by(.id)
+                | "\(.state // "none") \(.target_url // "")"' <<<"$statuses"); then
+            read -r newest_state newest_url <<<"$newest"
+            if [[ "$newest_state" == "pending" && -n "$newest_url" && "$newest_url" != "$RUN_URL" ]]; then
+              echo "::notice title=E2E gate verdict left to a newer run::${newest_url} started a gated run for ${GUARD_SHA} after this one and records its own verdict. Not recorded from this run: ${state} (${description})."
+              {
+                echo "### E2E gate verdict: left to a newer run"
+                echo
+                echo "${newest_url} started a gated run for \`${GUARD_SHA}\` after this one, and \`release/e2e-gate\` waits for its verdict."
+                echo "Not recorded from this run: ${state} (${description})."
+              } >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+          else
+            echo "::warning title=E2E gate status not read::Could not read the newest e2e gate status of ${GUARD_SHA}: the verdict is recorded without checking for a newer gated run."
+          fi
+
           gh api --method POST "repos/paritytech/polkadot-sdk/statuses/${GUARD_SHA}" \
             -f state="$state" \
             -f context=release/e2e-gate \
@@ -379,11 +506,15 @@ jobs:
             echo "${description}. Recorded as \`release/e2e-gate\` on \`${GUARD_SHA}\` in paritytech/polkadot-sdk."
           } >> "$GITHUB_STEP_SUMMARY"
 
-  # Tells the release room whenever a gated run ends without a passing verdict,
-  # whatever the reason (the gate failed, was cancelled, could not start, or its
-  # verdict could not be recorded), and whenever a build runs with skip_e2e_gate.
+  # Tells the release room whenever a gated run gets no passing verdict, whatever
+  # the reason (the gate failed, was cancelled, could not start, or its verdict
+  # could not be recorded), and whenever a build runs with skip_e2e_gate.
+  #
+  # Like the verdict it waits for the gate's own jobs and for no other build: the
+  # message goes out when the verdict is recorded, which can be hours before the
+  # last build of the run is done.
   notify-e2e-gate:
-    needs: [guard, build-runtimes-flow, build-rc-flow, mark-e2e-pending, bundle-e2e-binaries, e2e-gate, record-e2e-verdict]
+    needs: [guard, mark-e2e-pending, bundle-e2e-binaries, e2e-gate, record-e2e-verdict]
     if: >-
       ${{ always()
           && needs.guard.result == 'success'
@@ -396,10 +527,74 @@ jobs:
     environment: release
     permissions: {}
     steps:
-      # For a release the gate cannot test, the builds of this run are still good.
-      # release-stable-30 creates the draft from them, without building again.
+      - name: Report a failed gate
+        if: ${{ !inputs.skip_e2e_gate && !inputs.e2e_gate_only && needs.e2e-gate.result == 'failure' }}
+        uses: s3krit/matrix-message-action@70ad3fb812ee0e45ff8999d6af11cafad11a6ecf # v0.0.3
+        with:
+          room_id: '!cqAmzdIcbOFwrdrubV:parity.io'
+          access_token: ${{ secrets.RELEASENOTES_MATRIX_V2_ACCESS_TOKEN }}
+          server: m.parity.io
+          message: |
+            **Stable release `${{ inputs.release_tag }}`: the e2e gate failed.** This run creates no release draft, and the publishing workflows refuse this rc.<br/>
+            If the gate reports that a runtime's spec_version is not above what live Westend runs, this release cannot be gated. Nothing has to be built again: once every build of this run is done, its summary lists the inputs for `release-stable-30`, which creates the draft from them. The publishing workflows then need `skip_e2e_gate`.<br/>
+            Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+
+      - name: Report a failed gate of a gate-only run
+        if: ${{ inputs.e2e_gate_only && needs.e2e-gate.result == 'failure' }}
+        uses: s3krit/matrix-message-action@70ad3fb812ee0e45ff8999d6af11cafad11a6ecf # v0.0.3
+        with:
+          room_id: '!cqAmzdIcbOFwrdrubV:parity.io'
+          access_token: ${{ secrets.RELEASENOTES_MATRIX_V2_ACCESS_TOKEN }}
+          server: m.parity.io
+          message: |
+            **Stable release `${{ inputs.release_tag }}`: the e2e gate failed** in a run with `e2e_gate_only` (no_runtimes: `${{ inputs.no_runtimes }}`). The publishing workflows refuse this rc.<br/>
+            If the gate reports that a runtime's spec_version is not above what live Westend runs, this release cannot be gated with runtimes: run it again with `no_runtimes`, which covers the node binaries only, or publish with `skip_e2e_gate` if the release changes nothing on the node side.<br/>
+            Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+
+      - name: Report a run without a verdict
+        if: ${{ !inputs.skip_e2e_gate && needs.e2e-gate.result != 'failure' }}
+        uses: s3krit/matrix-message-action@70ad3fb812ee0e45ff8999d6af11cafad11a6ecf # v0.0.3
+        with:
+          room_id: '!cqAmzdIcbOFwrdrubV:parity.io'
+          access_token: ${{ secrets.RELEASENOTES_MATRIX_V2_ACCESS_TOKEN }}
+          server: m.parity.io
+          message: |
+            **Stable release `${{ inputs.release_tag }}`: the e2e gate of this run gave no passing verdict.** Binary bundle: `${{ needs.bundle-e2e-binaries.result }}`, gate: `${{ needs.e2e-gate.result }}`, verdict record: `${{ needs.record-e2e-verdict.result }}`.<br/>
+            A cancelled gate usually means that another gated run of this workflow started, since only one gate runs at a time: run this flow again once that one is done. A failed binary bundle means that a node binary is missing or does not report the rc commit.<br/>
+            If the verdict record is not `success`, the status `release/e2e-gate` on the rc commit can be out of date: do not publish this rc before a gated run has passed.<br/>
+            Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+
+      - name: Report a build without the gate
+        if: ${{ inputs.skip_e2e_gate }}
+        uses: s3krit/matrix-message-action@70ad3fb812ee0e45ff8999d6af11cafad11a6ecf # v0.0.3
+        with:
+          room_id: '!cqAmzdIcbOFwrdrubV:parity.io'
+          access_token: ${{ secrets.RELEASENOTES_MATRIX_V2_ACCESS_TOKEN }}
+          server: m.parity.io
+          message: |
+            **Stable release `${{ inputs.release_tag }}`: a build was started with `skip_e2e_gate`** by ${{ github.actor }} (binary: `${{ inputs.binary }}`, chain: `${{ inputs.chain }}`, no_runtimes: `${{ inputs.no_runtimes }}`). This run records no e2e gate verdict.<br/>
+            Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+
+  # For a release the gate cannot test, the builds of this run are still good.
+  # release-stable-30 creates the draft from them, without building again: this
+  # job puts its inputs into the run summary. Unlike the message above it has to
+  # wait for every build. Not after `e2e_gate_only`: that run built nothing that
+  # can be released, and release-stable-20 is skipped.
+  list-draft-inputs:
+    needs: [guard, build-runtimes-flow, build-polkadot-binary, build-polkadot-parachain-binary, build-rc-flow, mark-e2e-pending, e2e-gate]
+    if: >-
+      ${{ always()
+          && needs.guard.result == 'success'
+          && needs.mark-e2e-pending.result != 'skipped'
+          && needs.e2e-gate.result != 'success'
+          && needs.build-rc-flow.result == 'success'
+          && needs.build-polkadot-binary.result == 'success'
+          && needs.build-polkadot-parachain-binary.result == 'success'
+          && (inputs.no_runtimes || needs.build-runtimes-flow.result == 'success') }}
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
       - name: Say how to create the draft from this run
-        if: ${{ !inputs.skip_e2e_gate && needs.build-rc-flow.result == 'success' && (inputs.no_runtimes || needs.build-runtimes-flow.result == 'success') }}
         shell: bash
         env:
           RELEASE_TAG: ${{ inputs.release_tag }}
@@ -422,42 +617,6 @@ jobs:
             echo "The publishing workflows then need \`skip_e2e_gate\`."
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Report a failed gate
-        if: ${{ !inputs.skip_e2e_gate && needs.e2e-gate.result == 'failure' }}
-        uses: s3krit/matrix-message-action@70ad3fb812ee0e45ff8999d6af11cafad11a6ecf # v0.0.3
-        with:
-          room_id: '!cqAmzdIcbOFwrdrubV:parity.io'
-          access_token: ${{ secrets.RELEASENOTES_MATRIX_V2_ACCESS_TOKEN }}
-          server: m.parity.io
-          message: |
-            **Stable release `${{ inputs.release_tag }}`: the e2e gate failed.** The release draft was not created, and the publishing workflows refuse this rc.<br/>
-            If the gate reports that a runtime's spec_version is not above what live Westend runs, this release cannot be gated. Nothing has to be built again: the summary of the run lists the inputs for `release-stable-30`, which creates the draft from this run's builds. The publishing workflows then need `skip_e2e_gate`.<br/>
-            Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-
-      - name: Report a run without a verdict
-        if: ${{ !inputs.skip_e2e_gate && needs.e2e-gate.result != 'failure' }}
-        uses: s3krit/matrix-message-action@70ad3fb812ee0e45ff8999d6af11cafad11a6ecf # v0.0.3
-        with:
-          room_id: '!cqAmzdIcbOFwrdrubV:parity.io'
-          access_token: ${{ secrets.RELEASENOTES_MATRIX_V2_ACCESS_TOKEN }}
-          server: m.parity.io
-          message: |
-            **Stable release `${{ inputs.release_tag }}`: this run ended without a passing e2e gate verdict.** Binary bundle: `${{ needs.bundle-e2e-binaries.result }}`, gate: `${{ needs.e2e-gate.result }}`, verdict record: `${{ needs.record-e2e-verdict.result }}`.<br/>
-            A cancelled gate usually means that another gated run of this workflow started, since only one gate runs at a time: run this flow again once that one is done. A failed binary bundle means that a node binary is missing or does not report the rc commit.<br/>
-            If the verdict record is not `success`, the status `release/e2e-gate` on the rc commit can be out of date: do not publish this rc before a gated run has passed.<br/>
-            Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-
-      - name: Report a build without the gate
-        if: ${{ inputs.skip_e2e_gate }}
-        uses: s3krit/matrix-message-action@70ad3fb812ee0e45ff8999d6af11cafad11a6ecf # v0.0.3
-        with:
-          room_id: '!cqAmzdIcbOFwrdrubV:parity.io'
-          access_token: ${{ secrets.RELEASENOTES_MATRIX_V2_ACCESS_TOKEN }}
-          server: m.parity.io
-          message: |
-            **Stable release `${{ inputs.release_tag }}`: a build was started with `skip_e2e_gate`** by ${{ github.actor }} (binary: `${{ inputs.binary }}`, chain: `${{ inputs.chain }}`, no_runtimes: `${{ inputs.no_runtimes }}`). This run records no e2e gate verdict.<br/>
-            Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-
   # ==============================================
   # Release draft
   # ==============================================
@@ -466,14 +625,20 @@ jobs:
   # (mark-e2e-pending skipped) does not hold them back; a gate that failed, was
   # cancelled or could not start does. `!cancelled()` with explicit results is
   # needed because a skipped job in `needs` would otherwise skip the draft as well.
+  #
+  # They also wait for every build. The two node binaries are skipped when a single
+  # other binary is rebuilt, which is as good as built here. release-stable-20 is
+  # skipped only with `e2e_gate_only`, and then there is no draft.
   trigger-release-draft-with-runtimes:
-    needs: [guard, build-runtimes-flow, build-rc-flow, mark-e2e-pending, e2e-gate]
+    needs: [guard, build-runtimes-flow, build-polkadot-binary, build-polkadot-parachain-binary, build-rc-flow, mark-e2e-pending, e2e-gate]
     if: >-
       ${{ !cancelled()
           && inputs.no_runtimes == false
           && needs.guard.result == 'success'
           && needs.build-runtimes-flow.result == 'success'
           && needs.build-rc-flow.result == 'success'
+          && (needs.build-polkadot-binary.result == 'success' || needs.build-polkadot-binary.result == 'skipped')
+          && (needs.build-polkadot-parachain-binary.result == 'success' || needs.build-polkadot-parachain-binary.result == 'skipped')
           && (needs.mark-e2e-pending.result == 'skipped' || needs.e2e-gate.result == 'success') }}
     uses: "./.github/workflows/release-stable-30_publish_release_draft.yml"
     with:
@@ -486,12 +651,14 @@ jobs:
     secrets: inherit
 
   trigger-release-draft-without-runtimes:
-    needs: [guard, build-rc-flow, mark-e2e-pending, e2e-gate]
+    needs: [guard, build-polkadot-binary, build-polkadot-parachain-binary, build-rc-flow, mark-e2e-pending, e2e-gate]
     if: >-
       ${{ !cancelled()
           && inputs.no_runtimes == true
           && needs.guard.result == 'success'
           && needs.build-rc-flow.result == 'success'
+          && (needs.build-polkadot-binary.result == 'success' || needs.build-polkadot-binary.result == 'skipped')
+          && (needs.build-polkadot-parachain-binary.result == 'success' || needs.build-polkadot-parachain-binary.result == 'skipped')
           && (needs.mark-e2e-pending.result == 'skipped' || needs.e2e-gate.result == 'success') }}
     uses: "./.github/workflows/release-stable-30_publish_release_draft.yml"
     with:
