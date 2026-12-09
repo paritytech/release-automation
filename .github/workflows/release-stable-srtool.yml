@@ -24,6 +24,9 @@ on:
         description: Commit SHA verified by release-guard. Every checkout uses it instead of the tag
         required: true
         type: string
+      release_tag:
+        description: Tag that release-guard verified to point at `sha`. Only named in the srtool digest, never checked out
+        type: string
     outputs:
       published_runtimes:
         value: ${{ jobs.find-runtimes.outputs.runtime }}
@@ -49,7 +52,6 @@ jobs:
           with:
             repository: paritytech/polkadot-sdk
             ref: ${{ inputs.sha }}
-            fetch-depth: 0
 
         - name: Install tooling
           run: |
@@ -75,6 +77,12 @@ jobs:
               MATRIX=$(find_runtimes | tee runtimes_list.json)
               echo $MATRIX
               echo "runtime=$MATRIX" >> $GITHUB_OUTPUT
+            elif [ "$CHAIN" == "e2e-gate" ]; then
+              # The runtimes the e2e gate upgrades its Westend fork to: relay chain,
+              # Asset Hub and People. The same entries find_runtimes gives for them.
+              GATE_MATRIX='{"include":[{"chain":"westend","crate":"westend-runtime","runtime_dir":"polkadot/runtime/westend"},{"chain":"asset-hub-westend","crate":"asset-hub-westend-runtime","runtime_dir":"cumulus/parachains/runtimes/assets/asset-hub-westend"},{"chain":"people-westend","crate":"people-westend-runtime","runtime_dir":"cumulus/parachains/runtimes/people/people-westend"}]}'
+              echo "$GATE_MATRIX"
+              echo "runtime=${GATE_MATRIX}" >> "$GITHUB_OUTPUT"
             else
               if [ -n "$RUNTIME_DIR" ]; then
                 # Create a custom matrix with specific chain and runtime_dir
@@ -107,7 +115,15 @@ jobs:
         with:
           repository: paritytech/polkadot-sdk
           ref: ${{ inputs.sha }}
-          fetch-depth: 0
+
+      # srtool records `git describe --tags` in its digest, and a checkout by SHA
+      # brings no tags. The guard verified that this tag points at the commit, so it
+      # is created here instead of fetching the history and every tag for it.
+      - name: Name the release tag for the srtool digest
+        if: inputs.release_tag != ''
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: git tag "$RELEASE_TAG" HEAD
 
       - name: Srtool build
         id: srtool_build
