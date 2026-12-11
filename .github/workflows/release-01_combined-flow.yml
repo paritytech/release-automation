@@ -46,6 +46,7 @@ on:
           - westend
           - asset-hub-westend
           - bridge-hub-westend
+          - bulletin-westend
           - collectives-westend
           - coretime-westend
           - glutton-westend
@@ -58,6 +59,7 @@ on:
           - polkadot/runtime/westend
           - cumulus/parachains/runtimes/assets/asset-hub-westend
           - cumulus/parachains/runtimes/bridge-hubs/bridge-hub-westend
+          - cumulus/parachains/runtimes/bulletin/bulletin-westend
           - cumulus/parachains/runtimes/collectives/collectives-westend
           - cumulus/parachains/runtimes/coretime/coretime-westend
           - cumulus/parachains/runtimes/glutton/glutton-westend
