@@ -77,7 +77,11 @@ polkadot, polkadot-parachain, polkadot-omni-node, frame-omni-bencher, chain-spec
 
 ## Runtimes Built
 
-westend, asset-hub-westend, bridge-hub-westend, collectives-westend, coretime-westend, glutton-westend, people-westend.
+westend, asset-hub-westend, bridge-hub-westend, bulletin-westend, collectives-westend, coretime-westend, glutton-westend, people-westend.
+
+The list is not kept here: `find_runtimes` in polkadot-sdk's `lib.sh` picks up every `*-runtime` crate that is not in
+`excluded_runtimes`. Only the dispatch dropdowns (`chain`, `runtime_dir`) and the `*_DIGEST` variables for the stable
+release notes name the runtimes one by one.
 
 ## Shell Script Conventions
 
