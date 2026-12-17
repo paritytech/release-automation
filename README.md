@@ -32,7 +32,9 @@ Steps 5 to 7 refuse an rc without a passing e2e gate verdict.
 - **Running step 2 again:** it plans from what is published and redoes plans that were merged but never
   published. It knows what is published from the record step 5 leaves on the rc commit (commit status
   `release/crates-published`) and from the final tags. If step 5 was started for an rc and did not complete,
-  step 2 stops until it has.
+  step 2 stops until it has. Select `bump_spec_version: yes` (also on a new line): once the release has an rc,
+  step 2 bumps the patch part of `spec_version` again, so the next rc's runtimes can upgrade a Westend that
+  runs the previous rc's and pass the gate. `bump_node_version` stays `no` on a new line.
 - **Step 5 failed:** start it again with the same tag, either a new dispatch or "Re-run all jobs". "Re-run
   failed jobs" is refused: it would publish without the checks and without the record. A run that failed before
   it began to upload leaves the record as it was, so it does not hold up step 2. The RelEng Matrix room is told

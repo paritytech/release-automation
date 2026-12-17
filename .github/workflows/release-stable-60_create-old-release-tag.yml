@@ -49,7 +49,7 @@ jobs:
     steps:
       - name: Accept final release tags only
         env:
-          RELEASE_TAG: ${{ inputs.release_tag }}
+          RELEASE_TAG: ${{ needs.guard.outputs.release_tag }}
         run: |
           if [[ "$RELEASE_TAG" =~ -rc[0-9]+$ ]]; then
             echo "::error::'${RELEASE_TAG}' is an rc tag; old-format tags are only created for final releases"

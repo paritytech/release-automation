@@ -53,6 +53,8 @@ jobs:
     uses: ./.github/workflows/release-guard.yml
     with:
       release_tag: ${{ inputs.source_tag || inputs.tag }}
+      # A `source_tag` left holding only a space passes for a value above.
+      fallback_tag: ${{ inputs.tag }}
       # A package in the production repo is a publication, so the commit must have
       # passed the e2e gate. Every other distribution goes to the staging repo for
       # test packages (see aws_repo_base_path below), like the rc binaries on S3.
@@ -63,9 +65,11 @@ jobs:
     needs: [guard]
     uses: ./.github/workflows/release-stable-reusable-publish-packages.yml
     with:
+      # `tag` is not always what the guard verified, so it comes from the input;
+      # the called workflow trims and validates it. `source_tag` is the guard's tag.
       tag: ${{ inputs.tag }}
       sha: ${{ needs.guard.outputs.sha }}
-      source_tag: ${{ inputs.source_tag }}
+      source_tag: ${{ needs.guard.outputs.release_tag }}
       distribution: ${{ inputs.distribution }}
       package_type: 'rpm'
       aws_repo_base_path: ${{ inputs.distribution == 'release' && 's3://releases-package-repos' || 's3://staging-package-repos' }}

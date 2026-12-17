@@ -69,7 +69,7 @@ jobs:
       - name: Validate inputs
         id: validate_inputs
         env:
-          INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
+          INPUT_RELEASE_TAG: ${{ needs.guard.outputs.release_tag }}
         run: |
           # The guard has already validated the tag format; only an rc can be promoted.
           if [[ ! "$INPUT_RELEASE_TAG" =~ -rc[0-9]+$ ]]; then

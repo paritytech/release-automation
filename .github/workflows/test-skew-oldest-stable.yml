@@ -60,7 +60,7 @@ jobs:
         run: |
           set -euo pipefail
 
-          if [[ -n "$INPUT_TAG" ]]; then
+          if [[ "$INPUT_TAG" =~ [^[:space:]] ]]; then
             echo "Using the requested tag ${INPUT_TAG}"
             echo "release_tag=${INPUT_TAG}" >> "$GITHUB_OUTPUT"
             exit 0
@@ -97,6 +97,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       sha: ${{ steps.verify.outputs.sha }}
+      release_tag: ${{ steps.verify.outputs.release_tag }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -117,7 +118,7 @@ jobs:
     with:
       binary: '["polkadot", "polkadot-prepare-worker", "polkadot-execute-worker"]'
       package: polkadot
-      release_tag: ${{ needs.resolve.outputs.release_tag }}
+      release_tag: ${{ needs.guard.outputs.release_tag }}
       sha: ${{ needs.guard.outputs.sha }}
       target: x86_64-unknown-linux-gnu
       dry_run: true

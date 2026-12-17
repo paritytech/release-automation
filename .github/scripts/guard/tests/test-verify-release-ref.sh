@@ -86,6 +86,10 @@ require_gate() { # require_gate [bot id, "unset" to leave the variable out]
 
 skip_gate() { gate_env+=("SKIP_E2E_GATE=true"); }
 
+# The second tag input of a caller that chooses between two (see release-guard.yml).
+# It rides in gate_env, which holds whatever a case adds to the guard's environment.
+fallback_tag() { gate_env+=("FALLBACK_TAG=$1"); }
+
 # gate_statuses "<status id> <creator id> <state> [context]"...
 # The commit's statuses, newest first as the API lists them.
 gate_statuses() {
@@ -139,6 +143,8 @@ expect_pass() {
 		not_ok "$name" "expected sha=${COMMIT_SHA} in GITHUB_OUTPUT, got: $(tr '\n' ' ' <"${case_dir}/output")"
 	elif ! grep -qx "stable_branch=${want_branch}" "${case_dir}/output"; then
 		not_ok "$name" "expected stable_branch=${want_branch} in GITHUB_OUTPUT, got: $(tr '\n' ' ' <"${case_dir}/output")"
+	elif ! grep -qx "release_tag=${tag}" "${case_dir}/output"; then
+		not_ok "$name" "expected release_tag=${tag} in GITHUB_OUTPUT, got: $(tr '\n' ' ' <"${case_dir}/output")"
 	else
 		ok "$name"
 	fi
@@ -218,12 +224,95 @@ lightweight_tag polkadot-stable7777-rc3
 commit true valid
 expect_halt "missing release branch halts" polkadot-stable7777-rc3 "Release branch not found"
 
+# Only whitespace around the tag is dropped (see below): inside it, alone, or
+# around a tag that is malformed without it, it halts like the rest.
 for hostile in 'stable2609; rm -rf /' 'master' 'stable2606' 'polkadot-stable2609-rc' \
-	'polkadot-stable2609-rc2 ' 'refs/tags/polkadot-stable2609-rc2' '../polkadot-stable2609' \
+	'polkadot-stable2609 -rc2' '   ' 'stable2609 ' $'polkadot-stable2609-rc2\nmaster' \
+	'refs/tags/polkadot-stable2609-rc2' '../polkadot-stable2609' \
 	'unstable2604' 'polkadot-unstable-bulletin-support-v1' 'polkadot-ununstable2604-rc1'; do
 	new_case
-	expect_halt "malformed tag '${hostile}' halts before any API call" "$hostile" "Invalid release tag" true no-api
+	expect_halt "malformed tag $(printf '%q' "$hostile") halts before any API call" "$hostile" "Invalid release tag" true no-api
 done
+
+# Whitespace around the tag, as left by pasting it into the dispatch form, is
+# dropped: the guard verifies the tag without it and hands that back, saying so
+# in a notice. The fixtures only know the clean tag, so a pass means the API was
+# asked for that. The outputs are compared as a whole: nothing of the whitespace
+# may reach GITHUB_OUTPUT, where a line break would start another output.
+for padded in 'polkadot-stable2609-rc2 ' ' polkadot-stable2609-rc2' $'polkadot-stable2609-rc2\t' $'\r\n polkadot-stable2609-rc2 \r\n'; do
+	name="tag given with whitespace ($(printf '%q' "$padded")) is verified and returned without it"
+	new_case
+	valid_release polkadot-stable2609-rc2 stable2609
+	if ! run_guard "$padded"; then
+		not_ok "$name" "expected the guard to pass, it halted"
+	elif [[ "$(<"${case_dir}/output")" != "sha=${COMMIT_SHA}"$'\n'"stable_branch=stable2609"$'\n'"release_tag=polkadot-stable2609-rc2" ]]; then
+		not_ok "$name" "expected the outputs of the clean tag and nothing else, got: $(tr '\n' ' ' <"${case_dir}/output")"
+	elif ! grep -qxF "::notice title=Whitespace removed from the release tag::The tag was given with leading or trailing whitespace. 'polkadot-stable2609-rc2' is used." "${case_dir}/stdout"; then
+		not_ok "$name" "expected a notice about the removed whitespace"
+	else
+		ok "$name"
+	fi
+	rm -rf "$case_dir"
+done
+
+new_case
+valid_release polkadot-stable2609-rc2 stable2609
+if run_guard polkadot-stable2609-rc2 && ! grep -qF "::notice" "${case_dir}/stdout"; then
+	ok "a tag given without whitespace gets no notice"
+else
+	not_ok "a tag given without whitespace gets no notice" "expected a plain pass with no notice"
+fi
+rm -rf "$case_dir"
+
+# A caller with an optional tag input passes `inputs.optional || inputs.other`.
+# An optional input that holds only whitespace passes for a value there, so the
+# guard gets it as the tag, with the other input as the fallback. It verifies
+# the fallback then, and only then.
+for blank in ' ' $'\t ' $' \r\n'; do
+	name="tag holding only whitespace ($(printf '%q' "$blank")) falls back to the caller's other tag"
+	new_case
+	valid_release polkadot-stable2609-rc2 stable2609
+	fallback_tag ' polkadot-stable2609-rc2'
+	if ! run_guard "$blank"; then
+		not_ok "$name" "expected the guard to pass, it halted"
+	elif [[ "$(<"${case_dir}/output")" != "sha=${COMMIT_SHA}"$'\n'"stable_branch=stable2609"$'\n'"release_tag=polkadot-stable2609-rc2" ]]; then
+		not_ok "$name" "expected the outputs of the fallback tag and nothing else, got: $(tr '\n' ' ' <"${case_dir}/output")"
+	elif ! grep -qxF "::notice title=Tag input with only whitespace ignored::An optional tag input held nothing but whitespace and counts as not given. 'polkadot-stable2609-rc2' is verified." "${case_dir}/stdout"; then
+		not_ok "$name" "expected a notice that the fallback tag is verified"
+	else
+		ok "$name"
+	fi
+	rm -rf "$case_dir"
+done
+
+name="a tag that is given is verified, and the fallback is not looked at"
+new_case
+valid_release polkadot-stable2609-rc2 stable2609
+fallback_tag polkadot-stable7777-rc3
+if ! run_guard polkadot-stable2609-rc2; then
+	not_ok "$name" "expected the guard to pass, it halted"
+elif ! grep -qx "release_tag=polkadot-stable2609-rc2" "${case_dir}/output"; then
+	not_ok "$name" "expected release_tag=polkadot-stable2609-rc2, got: $(tr '\n' ' ' <"${case_dir}/output")"
+elif grep -q "stable7777" "${case_dir}/fixtures/calls" || grep -qF "::notice" "${case_dir}/stdout"; then
+	not_ok "$name" "the fallback was used although the tag was given"
+else
+	ok "$name"
+fi
+rm -rf "$case_dir"
+
+# The fallback is no second chance for a tag that was given and is malformed.
+new_case
+valid_release polkadot-stable2609-rc2 stable2609
+fallback_tag polkadot-stable2609-rc2
+expect_halt "a malformed tag halts although the fallback is valid" 'stable2609' "Invalid release tag" true no-api
+
+new_case
+fallback_tag 'master'
+expect_halt "a malformed fallback halts" ' ' "Invalid release tag" true no-api
+
+new_case
+fallback_tag '  '
+expect_halt "tag and fallback both holding only whitespace halt" ' ' "Invalid release tag" true no-api
 
 new_case
 expect_halt "nonexistent tag halts" polkadot-stable2609-rc9 "Tag not found"

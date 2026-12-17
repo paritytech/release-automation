@@ -125,6 +125,12 @@ too.
   the last final tag. It stops when a newer rc has a publish that started and did not complete (finish 80 for
   it first), and `baseline_ref` overrides the lookup. A crate that was never on the registry is the exception:
   it is bumped once more per re-run, because its starting version comes from its manifest.
+- **spec_version per rc.** Every rc's runtimes go to Westend, so the next rc of the same release needs a higher
+  `spec_version` to upgrade them, and the gate refuses runtimes that are not ahead of live Westend. With
+  `bump_spec_version: yes`, 15 bumps it once for the release (relative to the last final tag; a new line got it
+  at branch-off) and, once the release has an rc, again in the patch part if it still equals the newest rc's,
+  also on a new line. So it is `yes` for every run but the first one of a new line. `NODE_VERSION` stays once per
+  release.
 - **What 80 checks first.** It refuses a commit that still has prdocs at top level, i.e. one that 15 has not
   prepared since the last backport. It also refuses when a version the plan introduces is already on
   crates.io although this line has not published it: another release line took it between 15 and 80, and
@@ -153,6 +159,7 @@ production repo.
 
 - All commits and tags are GPG-signed using `pgpkms` (KMS-backed signing)
 - GitHub App tokens are used for fine-grained permissions (via `vars.RELEASE_AUTOMATION_CLIENT_ID` / `RELEASE_AUTOMATION_APP_PRIVATE_KEY`); the App has contents and pull-requests write on polkadot-sdk, and needs commit statuses write for the e2e gate verdict and the crates publish record. The key is a secret of the `release` environment (`weekly` for the weekly flows)
+- The tag name comes from the guard: it drops whitespace around the tag (a pasted tag often ends in a space) and returns it as `release_tag`. Jobs of a stable workflow read `needs.guard.outputs.release_tag`, never the tag input, since an expression cannot trim. `check-guard-wiring.py` fails the build otherwise; the few exceptions are in its `RAW_TAG_READS`
 - Workflows run on Parity's custom runners (`parity-default`, `parity-large`)
 - Build container images are dynamically resolved from polkadot-sdk's `.github/env`
 - Binary builds produce SHA256 checksums and GPG signatures

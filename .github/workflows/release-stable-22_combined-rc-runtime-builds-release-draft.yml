@@ -151,7 +151,7 @@ jobs:
       - name: Check that the release has prdocs
         shell: bash
         env:
-          RELEASE_TAG: ${{ inputs.release_tag }}
+          RELEASE_TAG: ${{ needs.guard.outputs.release_tag }}
         run: |
           # The folder release-stable-30 reads: the tag without `polkadot-` and `-rcN`.
           release=${RELEASE_TAG#polkadot-}
@@ -173,7 +173,7 @@ jobs:
       # `e2e-gate`: only the three runtimes the gate upgrades the fork to.
       chain: ${{ inputs.e2e_gate_only && 'e2e-gate' || inputs.chain }}
       runtime_dir: ${{ inputs.runtime_dir }}
-      release_tag: ${{ inputs.release_tag }}
+      release_tag: ${{ needs.guard.outputs.release_tag }}
 
     secrets: inherit
     permissions:
@@ -195,7 +195,7 @@ jobs:
     with:
       binary: '["polkadot", "polkadot-prepare-worker", "polkadot-execute-worker"]'
       package: polkadot
-      release_tag: ${{ inputs.release_tag }}
+      release_tag: ${{ needs.guard.outputs.release_tag }}
       sha: ${{ needs.guard.outputs.sha }}
       target: x86_64-unknown-linux-gnu
       dry_run: ${{ inputs.e2e_gate_only }}
@@ -212,7 +212,7 @@ jobs:
     with:
       binary: '["polkadot-parachain"]'
       package: "polkadot-parachain-bin"
-      release_tag: ${{ inputs.release_tag }}
+      release_tag: ${{ needs.guard.outputs.release_tag }}
       sha: ${{ needs.guard.outputs.sha }}
       target: x86_64-unknown-linux-gnu
       dry_run: ${{ inputs.e2e_gate_only }}
@@ -230,7 +230,7 @@ jobs:
     uses: "./.github/workflows/release-stable-20_build-rc.yml"
     with:
       binary: ${{ inputs.binary }}
-      release_tag: ${{ inputs.release_tag }}
+      release_tag: ${{ needs.guard.outputs.release_tag }}
       # Built by the two jobs above.
       exclude_e2e_gate_binaries: true
 
@@ -274,7 +274,7 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.status_token.outputs.token }}
           GUARD_SHA: ${{ needs.guard.outputs.sha }}
-          RELEASE_TAG: ${{ inputs.release_tag }}
+          RELEASE_TAG: ${{ needs.guard.outputs.release_tag }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           gh api --method POST "repos/paritytech/polkadot-sdk/statuses/${GUARD_SHA}" \
@@ -438,7 +438,7 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.status_token.outputs.token }}
           GUARD_SHA: ${{ needs.guard.outputs.sha }}
-          RELEASE_TAG: ${{ inputs.release_tag }}
+          RELEASE_TAG: ${{ needs.guard.outputs.release_tag }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           BUNDLE_RESULT: ${{ needs.bundle-e2e-binaries.result }}
           GATE_RESULT: ${{ needs.e2e-gate.result }}
@@ -537,7 +537,7 @@ jobs:
           access_token: ${{ secrets.RELEASENOTES_MATRIX_V2_ACCESS_TOKEN }}
           server: m.parity.io
           message: |
-            **Stable release `${{ inputs.release_tag }}`: the e2e gate failed.** This run creates no release draft, and the publishing workflows refuse this rc.<br/>
+            **Stable release `${{ needs.guard.outputs.release_tag }}`: the e2e gate failed.** This run creates no release draft, and the publishing workflows refuse this rc.<br/>
             If the gate reports that a runtime's spec_version is not above what live Westend runs, this release cannot be gated. Nothing has to be built again: once every build of this run is done, its summary lists the inputs for `release-stable-30`, which creates the draft from them. The publishing workflows then need `skip_e2e_gate`.<br/>
             Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
 
@@ -549,7 +549,7 @@ jobs:
           access_token: ${{ secrets.RELEASENOTES_MATRIX_V2_ACCESS_TOKEN }}
           server: m.parity.io
           message: |
-            **Stable release `${{ inputs.release_tag }}`: the e2e gate failed** in a run with `e2e_gate_only` (no_runtimes: `${{ inputs.no_runtimes }}`). The publishing workflows refuse this rc.<br/>
+            **Stable release `${{ needs.guard.outputs.release_tag }}`: the e2e gate failed** in a run with `e2e_gate_only` (no_runtimes: `${{ inputs.no_runtimes }}`). The publishing workflows refuse this rc.<br/>
             If the gate reports that a runtime's spec_version is not above what live Westend runs, this release cannot be gated with runtimes: run it again with `no_runtimes`, which covers the node binaries only, or publish with `skip_e2e_gate` if the release changes nothing on the node side.<br/>
             Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
 
@@ -561,7 +561,7 @@ jobs:
           access_token: ${{ secrets.RELEASENOTES_MATRIX_V2_ACCESS_TOKEN }}
           server: m.parity.io
           message: |
-            **Stable release `${{ inputs.release_tag }}`: the e2e gate of this run gave no passing verdict.** Binary bundle: `${{ needs.bundle-e2e-binaries.result }}`, gate: `${{ needs.e2e-gate.result }}`, verdict record: `${{ needs.record-e2e-verdict.result }}`.<br/>
+            **Stable release `${{ needs.guard.outputs.release_tag }}`: the e2e gate of this run gave no passing verdict.** Binary bundle: `${{ needs.bundle-e2e-binaries.result }}`, gate: `${{ needs.e2e-gate.result }}`, verdict record: `${{ needs.record-e2e-verdict.result }}`.<br/>
             A cancelled gate usually means that another gated run of this workflow started, since only one gate runs at a time: run this flow again once that one is done. A failed binary bundle means that a node binary is missing or does not report the rc commit.<br/>
             If the verdict record is not `success`, the status `release/e2e-gate` on the rc commit can be out of date: do not publish this rc before a gated run has passed.<br/>
             Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
@@ -574,7 +574,7 @@ jobs:
           access_token: ${{ secrets.RELEASENOTES_MATRIX_V2_ACCESS_TOKEN }}
           server: m.parity.io
           message: |
-            **Stable release `${{ inputs.release_tag }}`: a build was started with `skip_e2e_gate`** by ${{ github.actor }} (binary: `${{ inputs.binary }}`, chain: `${{ inputs.chain }}`, no_runtimes: `${{ inputs.no_runtimes }}`). This run records no e2e gate verdict.<br/>
+            **Stable release `${{ needs.guard.outputs.release_tag }}`: a build was started with `skip_e2e_gate`** by ${{ github.actor }} (binary: `${{ inputs.binary }}`, chain: `${{ inputs.chain }}`, no_runtimes: `${{ inputs.no_runtimes }}`). This run records no e2e gate verdict.<br/>
             Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
 
   # For a release the gate cannot test, the builds of this run are still good.
@@ -599,7 +599,7 @@ jobs:
       - name: Say how to create the draft from this run
         shell: bash
         env:
-          RELEASE_TAG: ${{ inputs.release_tag }}
+          RELEASE_TAG: ${{ needs.guard.outputs.release_tag }}
           RUN_ID: ${{ github.run_id }}
           NO_RUNTIMES: ${{ inputs.no_runtimes }}
           RUNTIMES: ${{ needs.build-runtimes-flow.outputs.published_runtimes }}
@@ -644,7 +644,7 @@ jobs:
           && (needs.mark-e2e-pending.result == 'skipped' || needs.e2e-gate.result == 'success') }}
     uses: "./.github/workflows/release-stable-30_publish_release_draft.yml"
     with:
-      release_tag: ${{ inputs.release_tag }}
+      release_tag: ${{ needs.guard.outputs.release_tag }}
       build_run_id: ${{ github.run_id }}
       runtimes: '${{ needs.build-runtimes-flow.outputs.published_runtimes }}'
       no_runtimes: ${{ inputs.no_runtimes }}
@@ -664,7 +664,7 @@ jobs:
           && (needs.mark-e2e-pending.result == 'skipped' || needs.e2e-gate.result == 'success') }}
     uses: "./.github/workflows/release-stable-30_publish_release_draft.yml"
     with:
-      release_tag: ${{ inputs.release_tag }}
+      release_tag: ${{ needs.guard.outputs.release_tag }}
       build_run_id: ${{ github.run_id }}
       no_runtimes: ${{ inputs.no_runtimes }}
       crates_only: false

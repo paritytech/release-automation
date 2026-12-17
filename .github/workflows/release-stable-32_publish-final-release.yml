@@ -65,7 +65,7 @@ jobs:
       - name: Validate inputs
         id: validate_inputs
         env:
-          INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
+          INPUT_RELEASE_TAG: ${{ needs.guard.outputs.release_tag }}
         run: |
           # The guard has already validated the tag format; only an rc can be published.
           if [[ ! "$INPUT_RELEASE_TAG" =~ -rc[0-9]+$ ]]; then
@@ -81,7 +81,7 @@ jobs:
     environment: release
     # Two runs for the same rc would race on the tag push.
     concurrency:
-      group: release-stable-32-${{ inputs.release_tag }}
+      group: release-stable-32-${{ needs.guard.outputs.release_tag }}
       cancel-in-progress: false
     env:
       PGP_KMS_KEY: ${{ secrets.PGP_KMS_SIGN_COMMITS_KEY }}

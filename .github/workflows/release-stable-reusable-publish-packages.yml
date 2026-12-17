@@ -15,7 +15,7 @@ on:
         required: true
         type: string
       source_tag:
-        description: Tag the guard verified, if not `tag` itself (the rc tag that `tag` was promoted from)
+        description: Tag the guard verified, as the guard returns it (`tag` itself, or the rc tag that `tag` was promoted from)
         required: false
         type: string
       distribution:
@@ -47,13 +47,18 @@ jobs:
           exit 1
 
       # Inline rather than from lib.sh: `tag` names the S3 path, and when the
-      # caller verified `source_tag` instead, the guard never saw it.
+      # caller verified `source_tag` instead, the guard never saw it. So the
+      # whitespace a pasted tag can carry is dropped here, as the guard does for
+      # the tag it verifies; `source_tag` arrives from the guard without it.
       - name: Validate inputs
         id: validate_inputs
         env:
           INPUT_TAG: ${{ inputs.tag }}
           INPUT_SOURCE_TAG: ${{ inputs.source_tag }}
         run: |
+          INPUT_TAG="${INPUT_TAG#"${INPUT_TAG%%[![:space:]]*}"}"
+          INPUT_TAG="${INPUT_TAG%"${INPUT_TAG##*[![:space:]]}"}"
+
           if [[ ! "$INPUT_TAG" =~ ^polkadot-stable[0-9]{4}(-[0-9]+)?(-rc[0-9]+)?$ ]]; then
             echo "::error::tag '${INPUT_TAG}' must be in the format polkadot-stableYYMM(-X)(-rcX)"
             exit 1

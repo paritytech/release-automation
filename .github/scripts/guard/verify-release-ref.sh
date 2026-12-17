@@ -14,8 +14,9 @@
 #
 # Requires: gh (authenticated via GH_TOKEN), jq.
 # Reads:    RELEASES_ON, RELEASE_TAG
+#           FALLBACK_TAG (optional: the tag to verify when RELEASE_TAG holds only whitespace)
 #           REQUIRE_E2E_GATE, SKIP_E2E_GATE, RELEASE_AUTOMATION_APP_BOT_ID (e2e gate verdict, step 6)
-# Writes:   sha, stable_branch  -> $GITHUB_OUTPUT
+# Writes:   sha, stable_branch, release_tag (the tag without surrounding whitespace)  -> $GITHUB_OUTPUT
 
 set -euo pipefail
 
@@ -58,6 +59,13 @@ api() {
 	fail "GitHub API error" "gh api $* failed: ${out}"
 }
 
+# Prints $1 without the whitespace around it.
+trim() {
+	local s=$1
+	s="${s#"${s%%[![:space:]]*}"}"
+	printf '%s' "${s%"${s##*[![:space:]]}"}"
+}
+
 # 0. The release killswitch (vars.RELEASES_ON) must be on. Checked here rather
 #    than inline in the workflow so the tests in tests/ can exercise it.
 [[ "${RELEASES_ON:-}" == "true" ]] ||
@@ -67,8 +75,34 @@ api() {
 : "${RELEASE_TAG:?RELEASE_TAG is required}"
 
 # 1. The tag must look like a stable release tag.
+#
+#    Whitespace around it, as left by pasting the tag into the dispatch form, is
+#    dropped first. The tag without it is what every check below sees and what
+#    the guard hands back as `release_tag`. Callers take the tag from there and
+#    not from their own input, so no later job sees the whitespace either.
+#
+#    A caller with an optional tag input passes `inputs.optional || inputs.other`,
+#    and an expression takes an optional input that holds only whitespace for a
+#    value. Nothing is left of it here, so it counts as not given and the caller's
+#    other input, FALLBACK_TAG, is verified. Only then: a tag that is malformed
+#    halts, whatever the fallback is.
+given_tag=$RELEASE_TAG
+RELEASE_TAG=$(trim "$RELEASE_TAG")
+used_fallback=false
+if [[ -z "$RELEASE_TAG" && -n "${FALLBACK_TAG:-}" ]]; then
+	given_tag=$FALLBACK_TAG
+	RELEASE_TAG=$(trim "$FALLBACK_TAG")
+	used_fallback=true
+fi
+
 [[ "$RELEASE_TAG" =~ $TAG_PATTERN ]] ||
 	fail "Invalid release tag" "'${RELEASE_TAG}' does not match ${TAG_PATTERN}"
+
+# Said only now, so the annotations never carry text that has not been validated.
+[[ "$RELEASE_TAG" == "$given_tag" ]] ||
+	echo "::notice title=Whitespace removed from the release tag::The tag was given with leading or trailing whitespace. '${RELEASE_TAG}' is used."
+[[ "$used_fallback" == "false" ]] ||
+	echo "::notice title=Tag input with only whitespace ignored::An optional tag input held nothing but whitespace and counts as not given. '${RELEASE_TAG}' is verified."
 
 # 2. Resolve the tag to a commit.
 ref_json=$(api "Tag not found" "'${RELEASE_TAG}' is not a tag in ${UPSTREAM_REPO}" \
@@ -179,9 +213,13 @@ if [[ "${REQUIRE_E2E_GATE:-false}" == "true" ]]; then
 fi
 
 # 7. Publish the pinned SHA. Downstream jobs check this out instead of the tag
-#    name, so the ref cannot change under the pipeline mid-run.
-echo "sha=${sha}" >>"$GITHUB_OUTPUT"
-echo "stable_branch=${stable_branch}" >>"$GITHUB_OUTPUT"
+#    name, so the ref cannot change under the pipeline mid-run. Where they need
+#    the tag name (S3 paths, tags to push, messages), they use `release_tag`.
+{
+	echo "sha=${sha}"
+	echo "stable_branch=${stable_branch}"
+	echo "release_tag=${RELEASE_TAG}"
+} >>"$GITHUB_OUTPUT"
 
 cat >>"$GITHUB_STEP_SUMMARY" <<EOF
 ### Release guard passed

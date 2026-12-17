@@ -70,7 +70,10 @@ permissions:
 # Two runs for the same tag would publish the same crates against each other and
 # write the publish record in turns. A commit can have more than one tag (two rcs,
 # or the rc and the final tag), and the commit is not known here: the publish-crates
-# job has a second group, keyed on the commit.
+# job has a second group, keyed on the commit. This one is keyed on the input as
+# it was typed, because job outputs cannot be read here: a tag given with
+# whitespace around it gets a group of its own, and the second group covers that
+# like it covers two tags.
 concurrency:
   group: release-stable-80-${{ inputs.release_tag }}
   cancel-in-progress: false
@@ -165,7 +168,7 @@ jobs:
       # change that needs a crate release.
       - name: Check the commit was prepared for a crates release
         env:
-          RELEASE_TAG: ${{ inputs.release_tag }}
+          RELEASE_TAG: ${{ needs.guard.outputs.release_tag }}
         run: |
           set -euo pipefail
 
@@ -243,7 +246,7 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.status_token.outputs.token }}
           GUARD_SHA: ${{ needs.guard.outputs.sha }}
-          RELEASE_TAG: ${{ inputs.release_tag }}
+          RELEASE_TAG: ${{ needs.guard.outputs.release_tag }}
           REGISTRY: ${{ inputs.registry }}
           CONTEXT: ${{ steps.record.outputs.context }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
@@ -412,7 +415,7 @@ jobs:
       - name: Summarize
         if: always()
         env:
-          RELEASE_TAG: ${{ inputs.release_tag }}
+          RELEASE_TAG: ${{ needs.guard.outputs.release_tag }}
           GUARD_SHA: ${{ needs.guard.outputs.sha }}
           DRY_RUN: ${{ inputs.dry_run }}
           REGISTRY: ${{ inputs.registry }}
@@ -439,7 +442,7 @@ jobs:
           access_token: ${{ secrets.RELEASENOTES_MATRIX_V2_ACCESS_TOKEN }}
           server: m.parity.io
           message: |
-            **Publish Crates workflow did not complete** for `${{ inputs.release_tag }}` (registry: `${{ inputs.registry }}`, dry_run: `${{ inputs.dry_run }}`).<br/>
+            **Publish Crates workflow did not complete** for `${{ needs.guard.outputs.release_tag }}` (registry: `${{ inputs.registry }}`, dry_run: `${{ inputs.dry_run }}`).<br/>
             Likely causes: the 6h GitHub job timeout, or an error during publishing.<br/>
             Run the workflow again with the same tag: crates that are already on crates.io are skipped. On staging.crates.io set `publish_jobs` for the second run.<br/>
             Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
@@ -495,7 +498,7 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.status_token.outputs.token }}
           GUARD_SHA: ${{ needs.guard.outputs.sha }}
-          RELEASE_TAG: ${{ inputs.release_tag }}
+          RELEASE_TAG: ${{ needs.guard.outputs.release_tag }}
           REGISTRY: ${{ inputs.registry }}
           CONTEXT: ${{ needs.start-publish.outputs.context }}
           PREVIOUS: ${{ needs.start-publish.outputs.previous }}
@@ -579,7 +582,8 @@ jobs:
   # its own failures: the checks before the publish refused the commit, or the
   # publish record could not be closed and may say `pending` for good.
   notify-publish-record:
-    needs: [ start-publish, publish-crates, record-publish ]
+    # `guard` for the tag in the messages; both conditions below imply it passed.
+    needs: [ guard, start-publish, publish-crates, record-publish ]
     if: ${{ always() && (needs.start-publish.result == 'failure' || needs.record-publish.result == 'failure') }}
     runs-on: ubuntu-latest
     # The Matrix token is a secret of this environment.
@@ -594,7 +598,7 @@ jobs:
           access_token: ${{ secrets.RELEASENOTES_MATRIX_V2_ACCESS_TOKEN }}
           server: m.parity.io
           message: |
-            **Publish Crates workflow stopped before publishing** `${{ inputs.release_tag }}` (registry: `${{ inputs.registry }}`, dry_run: `${{ inputs.dry_run }}`). Nothing was uploaded.<br/>
+            **Publish Crates workflow stopped before publishing** `${{ needs.guard.outputs.release_tag }}` (registry: `${{ inputs.registry }}`, dry_run: `${{ inputs.dry_run }}`). Nothing was uploaded.<br/>
             A check before the publish failed: the commit is not prepared for a crates release, a planned version is already on crates.io, or the publish record could not be read or opened. The failed step of `start-publish` says which and what to do.<br/>
             Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
 
@@ -606,6 +610,6 @@ jobs:
           access_token: ${{ secrets.RELEASENOTES_MATRIX_V2_ACCESS_TOKEN }}
           server: m.parity.io
           message: |
-            **Publish Crates: the publish record of `${{ inputs.release_tag }}` was not closed** (registry: `${{ inputs.registry }}`). Publish job: `${{ needs.publish-crates.result }}`.<br/>
+            **Publish Crates: the publish record of `${{ needs.guard.outputs.release_tag }}` was not closed** (registry: `${{ inputs.registry }}`). Publish job: `${{ needs.publish-crates.result }}`.<br/>
             The record on the rc commit can still say `pending`, and release-stable-15 stops on that. If the publish job succeeded, "Re-run failed jobs" records it. Otherwise start the workflow again with the same tag.<br/>
             Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}

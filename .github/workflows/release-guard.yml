@@ -29,6 +29,18 @@
 #             repository: paritytech/polkadot-sdk
 #             ref: ${{ needs.guard.outputs.sha }}   # never inputs.release_tag
 #
+# The guard drops whitespace around the tag (a pasted tag often ends in a space)
+# and returns the result as `release_tag`. Wherever a later job needs the tag
+# name, it reads `needs.guard.outputs.release_tag` and not the workflow's own
+# input, which still has the whitespace: expressions cannot trim. A tag input the
+# guard does not see (the final `tag` of release-40, -41 and -50 when `source_tag`
+# is given) is trimmed by the step that validates it. check-guard-wiring.py
+# checks that nothing else reads a tag input.
+#
+# A caller that chooses between two tag inputs (`inputs.source_tag || inputs.tag`)
+# also passes the second one as `fallback_tag`: the expression takes a `source_tag`
+# that holds only a space for a value, and the guard then verifies the other one.
+#
 # A workflow that publishes (crates, final S3 path, deb/rpm, Docker, the final tag
 # and GitHub release) passes `require_e2e_gate: true`. The guard then also requires
 # the commit to carry a passing e2e gate verdict, recorded by release-stable-22 as
@@ -44,6 +56,11 @@ on:
       release_tag:
         description: Release tag to verify, e.g. polkadot-stable2609-rc2
         required: true
+        type: string
+      fallback_tag:
+        description: Tag to verify when release_tag holds only whitespace. For callers that pass `inputs.a || inputs.b` as release_tag, this is `inputs.b`.
+        required: false
+        default: ''
         type: string
       require_e2e_gate:
         description: Also require a passing e2e gate verdict on the tagged commit. True for everything that publishes.
@@ -61,6 +78,9 @@ on:
       stable_branch:
         description: Release branch derived from the tag, e.g. stable2609 or unstable2604.
         value: ${{ jobs.guard.outputs.stable_branch }}
+      release_tag:
+        description: The verified tag without surrounding whitespace. Use this instead of the tag input.
+        value: ${{ jobs.guard.outputs.release_tag }}
 
   # Standalone runs, for testing the guard against a tag without a caller.
   workflow_dispatch:
@@ -89,6 +109,7 @@ jobs:
     outputs:
       sha: ${{ steps.verify.outputs.sha }}
       stable_branch: ${{ steps.verify.outputs.stable_branch }}
+      release_tag: ${{ steps.verify.outputs.release_tag }}
     steps:
       - name: Check the caller
         env:
@@ -117,6 +138,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ inputs.release_tag }}
+          FALLBACK_TAG: ${{ inputs.fallback_tag }}
           RELEASES_ON: ${{ vars.RELEASES_ON }}
           REQUIRE_E2E_GATE: ${{ inputs.require_e2e_gate }}
           SKIP_E2E_GATE: ${{ inputs.skip_e2e_gate }}
