@@ -339,6 +339,45 @@ jobs:
           cargo check --workspace --all-targets 2>&1
           echo "Workspace compiles successfully"
 
+      # zombienet-sdk depends on older releases of polkadot-sdk crates from
+      # crates.io. Packaging a crate that has it as a dev-dependency resolves those
+      # at the versions the workspace Cargo.lock has, next to the versions this
+      # release publishes, and cargo refuses where the two are semver-compatible
+      # (sp-panic-handler 13.0.2 locked, 13.1.0 published): sc-transaction-pool
+      # does not package. Its zombienet tests are not run from crates.io, so the
+      # zombienet dev-dependencies of every published crate are removed here, from
+      # this checkout only and after the check above, which compiles those tests.
+      # The commit keeps them, and a crate's users never build its dev-dependencies.
+      - name: Drop zombienet dev-dependencies
+        run: |
+          set -euo pipefail
+
+          drops=$(cargo metadata --format-version 1 --no-deps | jq -r '
+            .packages[]
+            | select(.publish != [])
+            | .name as $crate
+            | [.dependencies[] | select(.kind == "dev" and (.name | startswith("zombienet-"))) | .rename // .name]
+            | unique
+            | select(length > 0)
+            | "\($crate) \(join(" "))"')
+
+          if [[ -z "$drops" ]]; then
+            echo "No published crate has a zombienet dev-dependency"
+            exit 0
+          fi
+
+          # cargo remove also drops every [workspace.dependencies] entry that no
+          # member inherits, and parity-publish apply leaves many of those. Only the
+          # dev-dependencies are to change, so the workspace manifest is put back.
+          workspace_manifest=$(mktemp)
+          cp Cargo.toml "$workspace_manifest"
+          while read -r crate deps; do
+            read -ra names <<<"$deps"
+            echo "::notice title=Dev-dependencies dropped for publishing::${crate}: ${deps}"
+            cargo remove --dev --package "$crate" "${names[@]}"
+          done <<<"$drops"
+          cp "$workspace_manifest" Cargo.toml
+
       # cargo reads its configuration from $CARGO_HOME, and only falls back to
       # ~/.cargo when that is not set. The build image sets it (/usr/local/cargo)
       # and the job's HOME is /github/home, so a file in ~/.cargo is never read.
