@@ -29,6 +29,8 @@ jobs:
     uses: ./.github/workflows/release-guard.yml
     with:
       release_tag: ${{ inputs.release_tag }}
+      # The release is already published when the legacy tag is added.
+      require_e2e_gate: false
 
   create-old-release-tag:
     needs: [ guard ]
@@ -47,7 +49,7 @@ jobs:
     steps:
       - name: Accept final release tags only
         env:
-          RELEASE_TAG: ${{ inputs.release_tag }}
+          RELEASE_TAG: ${{ needs.guard.outputs.release_tag }}
         run: |
           if [[ "$RELEASE_TAG" =~ -rc[0-9]+$ ]]; then
             echo "::error::'${RELEASE_TAG}' is an rc tag; old-format tags are only created for final releases"

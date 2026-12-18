@@ -158,7 +158,6 @@ jobs:
         with:
           repository: paritytech/polkadot-sdk
           ref: ${{ inputs.weekly_release_tag }}
-          fetch-depth: 0
 
       # - name: Generate content write token for the release automation
       #   id: generate_write_token

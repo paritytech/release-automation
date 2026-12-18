@@ -21,6 +21,20 @@ jobs:
       - name: Guard halts and passes on the right cases (stubbed GitHub API)
         run: ./.github/scripts/guard/tests/test-verify-release-ref.sh
 
+      # What release-stable-15 and release-stable-80 read from the crates publish
+      # record, against throwaway repositories and a stubbed API and registry.
+      - name: Crates publish record is read correctly
+        run: ./.github/scripts/crates/tests/test-publish-record.sh
+
+      # Preinstalled on GitHub's Ubuntu images; installed only if missing.
+      - name: Install PyYAML
+        run: python3 -c 'import yaml' 2>/dev/null || { sudo apt-get update && sudo apt-get install -y python3-yaml; }
+
+      # What release-stable-11 reports about a release: whether the e2e gate can
+      # execute the crates it changes, on a made-up workspace.
+      - name: E2E gate scope puts crates on the right side
+        run: python3 .github/scripts/crates/tests/test-e2e-gate-scope.py
+
   wiring:
     runs-on: ubuntu-latest
     steps:

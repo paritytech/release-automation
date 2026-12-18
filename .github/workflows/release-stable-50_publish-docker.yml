@@ -56,6 +56,12 @@ on:
         required: false
         type: string
 
+      skip_e2e_gate:
+        description: Proceed without a passing e2e gate verdict on this commit (release images only). Only for releases the gate cannot test (older stable lines, crates-only releases)
+        required: false
+        default: false
+        type: boolean
+
   workflow_call:
     inputs:
       image_type:
@@ -97,6 +103,12 @@ on:
         required: false
         type: string
 
+      skip_e2e_gate:
+        description: Proceed without a passing e2e gate verdict on this commit (release images only). Only for releases the gate cannot test (older stable lines, crates-only releases)
+        required: false
+        default: false
+        type: boolean
+
 # Nothing is written to this repository; images go to the registry and
 # artifacts are only read from S3.
 permissions:
@@ -121,6 +133,12 @@ jobs:
     uses: ./.github/workflows/release-guard.yml
     with:
       release_tag: ${{ inputs.source_tag || inputs.stable_tag }}
+      # A `source_tag` left holding only a space passes for a value above.
+      fallback_tag: ${{ inputs.stable_tag }}
+      # Release images are a publication, so the commit must have passed the e2e
+      # gate. rc images are test artifacts, like the rc binaries on S3.
+      require_e2e_gate: ${{ inputs.image_type == 'release' }}
+      skip_e2e_gate: ${{ inputs.skip_e2e_gate }}
 
   validate-inputs:
     needs: [guard]
@@ -147,24 +165,35 @@ jobs:
         env:
           INPUT_VERSION: ${{ inputs.version }}
           INPUT_STABLE_TAG: ${{ inputs.stable_tag }}
-          INPUT_SOURCE_TAG: ${{ inputs.source_tag }}
+          # The tag the guard verified: source_tag if given, otherwise stable_tag.
+          GUARD_TAG: ${{ needs.guard.outputs.release_tag }}
         run: |
           . ./.github/scripts/common/lib.sh
 
-          VERSION=$(filter_version_from_input "$INPUT_VERSION")
+          # Drops the whitespace a pasted value can carry, as the guard does for the
+          # tag it verifies. With source_tag given the guard never sees stable_tag,
+          # and it never sees the version.
+          trim() {
+            local s=$1
+            s="${s#"${s%%[![:space:]]*}"}"
+            printf '%s' "${s%"${s##*[![:space:]]}"}"
+          }
+
+          VERSION=$(filter_version_from_input "$(trim "$INPUT_VERSION")")
           echo "VERSION=${VERSION}" >> $GITHUB_OUTPUT
 
           # Inline rather than lib.sh's validate_stable_tag, which rejects unstable tags.
-          if [[ ! "$INPUT_STABLE_TAG" =~ ^(polkadot-)?(un)?stable[0-9]{4}(-[0-9]+)?(-rc[0-9]+)?$ ]]; then
-            echo "::error::stable_tag '${INPUT_STABLE_TAG}' must be in the format polkadot-(un)stableYYMM(-X)(-rcX)"
+          STABLE_TAG=$(trim "$INPUT_STABLE_TAG")
+          if [[ ! "$STABLE_TAG" =~ ^(polkadot-)?(un)?stable[0-9]{4}(-[0-9]+)?(-rc[0-9]+)?$ ]]; then
+            echo "::error::stable_tag '${STABLE_TAG}' must be in the format polkadot-(un)stableYYMM(-X)(-rcX)"
             exit 1
           fi
-          STABLE_TAG="$INPUT_STABLE_TAG"
           echo "stable_tag=${STABLE_TAG}" >> $GITHUB_OUTPUT
 
-          # The guard verified source_tag, not stable_tag, so tie the two together.
-          if [[ -n "$INPUT_SOURCE_TAG" && "$INPUT_SOURCE_TAG" != "$STABLE_TAG" && "${INPUT_SOURCE_TAG%-rc*}" != "$STABLE_TAG" ]]; then
-            echo "::error::source_tag '${INPUT_SOURCE_TAG}' is not an rc of '${STABLE_TAG}'"
+          # With source_tag given, the guard verified that and not stable_tag, so tie
+          # the two together. Without it, both are the same tag.
+          if [[ "$GUARD_TAG" != "$STABLE_TAG" && "${GUARD_TAG%-rc*}" != "$STABLE_TAG" ]]; then
+            echo "::error::source_tag '${GUARD_TAG}' is not an rc of '${STABLE_TAG}'"
             exit 1
           fi
 

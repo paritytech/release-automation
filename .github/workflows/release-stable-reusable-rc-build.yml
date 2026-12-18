@@ -116,7 +116,6 @@ jobs:
         with:
           repository: paritytech/polkadot-sdk
           ref: ${{ inputs.sha }}
-          fetch-depth: 0
 
       - name: Import gpg keys
         if: ${{ !inputs.dry_run }}
@@ -254,7 +253,6 @@ jobs:
          with:
            repository: paritytech/polkadot-sdk
            ref: ${{ inputs.sha }}
-           fetch-depth: 0
 
        - name: Set rust version from env file
          run: |
@@ -427,7 +425,6 @@ jobs:
       with:
         repository: paritytech/polkadot-sdk
         ref: ${{ inputs.sha }}
-        fetch-depth: 0
 
     - name: Download polkadot_x86_64-unknown-linux-gnu artifacts
       uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
@@ -514,6 +511,8 @@ jobs:
         path: target/production
         overwrite: true
 
+  # The x86_64 polkadot upload is the bundle that the package job above put
+  # together: the three binaries plus the deb and rpm.
   upload-polkadot-artifacts-to-s3:
     if: ${{ !inputs.dry_run && inputs.package == 'polkadot' && inputs.target == 'x86_64-unknown-linux-gnu' }}
     needs: [build-polkadot-deb-and-rpm-package]
@@ -525,207 +524,44 @@ jobs:
       target: ${{ inputs.target }}
     secrets: inherit
 
-  # There is no arm64 deb/rpm to bundle the binaries into, so, as on macOS, each
-  # one is uploaded from its own build artifact.
-  upload-polkadot-linux-arm64-artifacts-to-s3:
-    if: ${{ !inputs.dry_run && inputs.package == 'polkadot' && inputs.target == 'aarch64-unknown-linux-gnu' }}
+  # Every other build uploads each binary of `inputs.binary` from its own build
+  # artifact, which is named after the binary. That covers arm64 polkadot too: there
+  # is no arm64 deb/rpm to bundle its binaries into.
+  #
+  # One upload job per platform, not one per package: GitHub instantiates every job
+  # of this file in every call, skipped or not. With a job per package the 24 calls
+  # from release-stable-20 added up to 456 upload calls, 28 of which a full run
+  # uses, and GitHub could no longer create the run of release-stable-22 within
+  # the 10 seconds it allows for a dispatch.
+  upload-linux-artifacts-to-s3:
+    if: ${{ !inputs.dry_run && (inputs.target == 'aarch64-unknown-linux-gnu' || (inputs.target == 'x86_64-unknown-linux-gnu' && inputs.package != 'polkadot')) }}
     needs: [build-rc]
     strategy:
+      # The binaries are independent: one failed upload does not cancel the others.
+      fail-fast: false
       matrix:
-        package: [ polkadot, polkadot-prepare-worker, polkadot-execute-worker ]
+        binary: ${{ fromJSON(inputs.binary) }}
     uses: ./.github/workflows/release-stable-reusable-s3-upload.yml
     with:
-      package: ${{ matrix.package }}
+      package: ${{ matrix.binary }}
       release_tag: ${{ inputs.release_tag }}
       sha: ${{ inputs.sha }}
       target: ${{ inputs.target }}
     secrets: inherit
 
-  upload-polkadot-parachain-artifacts-to-s3:
-    if: ${{ !inputs.dry_run && inputs.package == 'polkadot-parachain-bin' && (inputs.target == 'x86_64-unknown-linux-gnu' || inputs.target == 'aarch64-unknown-linux-gnu') }}
-    needs: [build-rc]
+  # TODO: add and use a `build-polkadot-homebrew-package` which packs all `polkadot` binaries:
+  # `polkadot`, `polkadot-prepare-worker` and `polkadot-execute-worker`.
+  upload-macos-artifacts-to-s3:
+    if: ${{ !inputs.dry_run && inputs.target == 'aarch64-apple-darwin' }}
+    needs: [build-macos-rc]
+    strategy:
+      fail-fast: false
+      matrix:
+        binary: ${{ fromJSON(inputs.binary) }}
     uses: ./.github/workflows/release-stable-reusable-s3-upload.yml
     with:
-      package: polkadot-parachain
+      package: ${{ matrix.binary }}
       release_tag: ${{ inputs.release_tag }}
       sha: ${{ inputs.sha }}
       target: ${{ inputs.target }}
     secrets: inherit
-
-  upload-polkadot-omni-node-artifacts-to-s3:
-    if: ${{ !inputs.dry_run && inputs.package == 'polkadot-omni-node' && (inputs.target == 'x86_64-unknown-linux-gnu' || inputs.target == 'aarch64-unknown-linux-gnu') }}
-    needs: [build-rc]
-    uses: ./.github/workflows/release-stable-reusable-s3-upload.yml
-    with:
-      package: ${{ inputs.package }}
-      release_tag: ${{ inputs.release_tag }}
-      sha: ${{ inputs.sha }}
-      target: ${{ inputs.target }}
-    secrets: inherit
-
-  upload-frame-omni-bencher-artifacts-to-s3:
-    if: ${{ !inputs.dry_run && inputs.package == 'frame-omni-bencher' && (inputs.target == 'x86_64-unknown-linux-gnu' || inputs.target == 'aarch64-unknown-linux-gnu') }}
-    needs: [build-rc]
-    uses: ./.github/workflows/release-stable-reusable-s3-upload.yml
-    with:
-      package: ${{ inputs.package }}
-      release_tag: ${{ inputs.release_tag }}
-      sha: ${{ inputs.sha }}
-      target: ${{ inputs.target }}
-    secrets: inherit
-
-  upload-chain-spec-builder-artifacts-to-s3:
-    if: ${{ !inputs.dry_run && inputs.package == 'staging-chain-spec-builder' && (inputs.target == 'x86_64-unknown-linux-gnu' || inputs.target == 'aarch64-unknown-linux-gnu') }}
-    needs: [build-rc]
-    uses: ./.github/workflows/release-stable-reusable-s3-upload.yml
-    with:
-      package: chain-spec-builder
-      release_tag: ${{ inputs.release_tag }}
-      sha: ${{ inputs.sha }}
-      target: ${{ inputs.target }}
-    secrets: inherit
-
-  upload-substrate-node-artifacts-to-s3:
-    if: ${{ !inputs.dry_run && inputs.package == 'staging-node-cli' && (inputs.target == 'x86_64-unknown-linux-gnu' || inputs.target == 'aarch64-unknown-linux-gnu') }}
-    needs: [build-rc]
-    uses: ./.github/workflows/release-stable-reusable-s3-upload.yml
-    with:
-      package: substrate-node
-      release_tag: ${{ inputs.release_tag }}
-      sha: ${{ inputs.sha }}
-      target: ${{ inputs.target }}
-    secrets: inherit
-
-  upload-eth-rpc-artifacts-to-s3:
-    if: ${{ !inputs.dry_run && inputs.package == 'pallet-revive-eth-rpc' && (inputs.target == 'x86_64-unknown-linux-gnu' || inputs.target == 'aarch64-unknown-linux-gnu') }}
-    needs: [build-rc]
-    uses: ./.github/workflows/release-stable-reusable-s3-upload.yml
-    with:
-      package: eth-rpc
-      release_tag: ${{ inputs.release_tag }}
-      sha: ${{ inputs.sha }}
-      target: ${{ inputs.target }}
-    secrets: inherit
-
-  upload-subkey-artifacts-to-s3:
-    if: ${{ !inputs.dry_run && inputs.package == 'subkey' && (inputs.target == 'x86_64-unknown-linux-gnu' || inputs.target == 'aarch64-unknown-linux-gnu') }}
-    needs: [build-rc]
-    uses: ./.github/workflows/release-stable-reusable-s3-upload.yml
-    with:
-      package: subkey
-      release_tag: ${{ inputs.release_tag }}
-      sha: ${{ inputs.sha }}
-      target: ${{ inputs.target }}
-    secrets: inherit
-
-  upload-polkadot-macos-artifacts-to-s3:
-     if: ${{ !inputs.dry_run && inputs.package == 'polkadot' && inputs.target == 'aarch64-apple-darwin' }}
-     # TODO: add and use a `build-polkadot-homebrew-package` which packs all `polkadot` binaries:
-     # `polkadot`, `polkadot-prepare-worker` and `polkadot-execute-worker`.
-     needs: [build-macos-rc]
-     uses: ./.github/workflows/release-stable-reusable-s3-upload.yml
-     with:
-       package: ${{ inputs.package }}
-       release_tag: ${{ inputs.release_tag }}
-       sha: ${{ inputs.sha }}
-       target: ${{ inputs.target }}
-     secrets: inherit
-
-  upload-polkadot-prepare-worker-macos-artifacts-to-s3:
-     if: ${{ !inputs.dry_run && inputs.package == 'polkadot' && inputs.target == 'aarch64-apple-darwin' }}
-     needs: [build-macos-rc]
-     uses: ./.github/workflows/release-stable-reusable-s3-upload.yml
-     with:
-       package: polkadot-prepare-worker
-       release_tag: ${{ inputs.release_tag }}
-       sha: ${{ inputs.sha }}
-       target: ${{ inputs.target }}
-     secrets: inherit
-
-  upload-polkadot-execute-worker-macos-artifacts-to-s3:
-     if: ${{ !inputs.dry_run && inputs.package == 'polkadot' && inputs.target == 'aarch64-apple-darwin' }}
-     needs: [build-macos-rc]
-     uses: ./.github/workflows/release-stable-reusable-s3-upload.yml
-     with:
-       package: polkadot-execute-worker
-       release_tag: ${{ inputs.release_tag }}
-       sha: ${{ inputs.sha }}
-       target: ${{ inputs.target }}
-     secrets: inherit
-
-  upload-polkadot-omni-node-macos-artifacts-to-s3:
-     if: ${{ !inputs.dry_run && inputs.package == 'polkadot-omni-node' && inputs.target == 'aarch64-apple-darwin' }}
-     needs: [build-macos-rc]
-     uses: ./.github/workflows/release-stable-reusable-s3-upload.yml
-     with:
-       package: ${{ inputs.package }}
-       release_tag: ${{ inputs.release_tag }}
-       sha: ${{ inputs.sha }}
-       target: ${{ inputs.target }}
-     secrets: inherit
-
-  upload-polkadot-parachain-macos-artifacts-to-s3:
-     if: ${{ !inputs.dry_run && inputs.package == 'polkadot-parachain-bin' && inputs.target == 'aarch64-apple-darwin' }}
-     needs: [build-macos-rc]
-     uses: ./.github/workflows/release-stable-reusable-s3-upload.yml
-     with:
-       package: polkadot-parachain
-       release_tag: ${{ inputs.release_tag }}
-       sha: ${{ inputs.sha }}
-       target: ${{ inputs.target }}
-     secrets: inherit
-
-  upload-frame-omni-bencher-macos-artifacts-to-s3:
-     if: ${{ !inputs.dry_run && inputs.package == 'frame-omni-bencher' && inputs.target == 'aarch64-apple-darwin' }}
-     needs: [build-macos-rc]
-     uses: ./.github/workflows/release-stable-reusable-s3-upload.yml
-     with:
-       package: ${{ inputs.package }}
-       release_tag: ${{ inputs.release_tag }}
-       sha: ${{ inputs.sha }}
-       target: ${{ inputs.target }}
-     secrets: inherit
-
-  upload-chain-spec-builder-macos-artifacts-to-s3:
-     if: ${{ !inputs.dry_run && inputs.package == 'staging-chain-spec-builder' && inputs.target == 'aarch64-apple-darwin' }}
-     needs: [build-macos-rc]
-     uses: ./.github/workflows/release-stable-reusable-s3-upload.yml
-     with:
-       package: chain-spec-builder
-       release_tag: ${{ inputs.release_tag }}
-       sha: ${{ inputs.sha }}
-       target: ${{ inputs.target }}
-     secrets: inherit
-
-  upload-substrate-node-macos-artifacts-to-s3:
-     if: ${{ !inputs.dry_run && inputs.package == 'staging-node-cli' && inputs.target == 'aarch64-apple-darwin' }}
-     needs: [build-macos-rc]
-     uses: ./.github/workflows/release-stable-reusable-s3-upload.yml
-     with:
-       package: substrate-node
-       release_tag: ${{ inputs.release_tag }}
-       sha: ${{ inputs.sha }}
-       target: ${{ inputs.target }}
-     secrets: inherit
-
-  upload-eth-rpc-macos-artifacts-to-s3:
-     if: ${{ !inputs.dry_run && inputs.package == 'pallet-revive-eth-rpc' && inputs.target == 'aarch64-apple-darwin' }}
-     needs: [build-macos-rc]
-     uses: ./.github/workflows/release-stable-reusable-s3-upload.yml
-     with:
-       package: eth-rpc
-       release_tag: ${{ inputs.release_tag }}
-       sha: ${{ inputs.sha }}
-       target: ${{ inputs.target }}
-     secrets: inherit
-
-  upload-subkey-macos-artifacts-to-s3:
-     if: ${{ !inputs.dry_run && inputs.package == 'subkey' && inputs.target == 'aarch64-apple-darwin' }}
-     needs: [build-macos-rc]
-     uses: ./.github/workflows/release-stable-reusable-s3-upload.yml
-     with:
-       package: subkey
-       release_tag: ${{ inputs.release_tag }}
-       sha: ${{ inputs.sha }}
-       target: ${{ inputs.target }}
-     secrets: inherit

@@ -54,14 +54,25 @@ on:
         required: true
         type: string
 
+      skip_e2e_gate:
+        description: Proceed without a passing e2e gate verdict on this rc. Only for releases the gate cannot test (older stable lines, crates-only releases)
+        required: false
+        default: false
+        type: boolean
+
 jobs:
 
-  # Fails fast on a bad tag before anything is promoted. Each called workflow runs
-  # the guard again for itself, since each can also be dispatched on its own.
+  # Fails fast on a bad tag, or an rc that has not passed the e2e gate, before
+  # anything is promoted. Each called workflow runs the guard again for itself,
+  # since each can also be dispatched on its own; `skip_e2e_gate` is passed on to
+  # all of them. The jobs below take the rc tag from this guard, which drops
+  # whitespace around it; that is why each of them lists `guard` in `needs`.
   guard:
     uses: ./.github/workflows/release-guard.yml
     with:
       release_tag: ${{ inputs.release_tag }}
+      require_e2e_gate: true
+      skip_e2e_gate: ${{ inputs.skip_e2e_gate }}
 
   # ==============================================
   # PHASE 1: Promote RC to Final on S3
@@ -72,7 +83,8 @@ jobs:
     uses: ./.github/workflows/release-stable-31_promote-rc-to-final.yml
     with:
       binary: ${{ inputs.binary }}
-      release_tag: ${{ inputs.release_tag }}
+      release_tag: ${{ needs.guard.outputs.release_tag }}
+      skip_e2e_gate: ${{ inputs.skip_e2e_gate }}
 
     secrets: inherit
 
@@ -81,22 +93,24 @@ jobs:
   # ==============================================
   publish-deb-package:
     name: Publish Debian package
-    needs: [promote-rc-to-final]
+    needs: [guard, promote-rc-to-final]
     uses: ./.github/workflows/release-stable-40_publish-deb-package.yml
     with:
       tag: ${{ needs.promote-rc-to-final.outputs.final_tag }}
-      source_tag: ${{ inputs.release_tag }}
+      source_tag: ${{ needs.guard.outputs.release_tag }}
+      skip_e2e_gate: ${{ inputs.skip_e2e_gate }}
       distribution: release
 
     secrets: inherit
 
   publish-rpm-package:
     name: Publish RPM package
-    needs: [promote-rc-to-final]
+    needs: [guard, promote-rc-to-final]
     uses: ./.github/workflows/release-stable-41_publish-rpm-package.yml
     with:
       tag: ${{ needs.promote-rc-to-final.outputs.final_tag }}
-      source_tag: ${{ inputs.release_tag }}
+      source_tag: ${{ needs.guard.outputs.release_tag }}
+      skip_e2e_gate: ${{ inputs.skip_e2e_gate }}
       distribution: ${{ inputs.distribution }}
 
     secrets: inherit
@@ -106,7 +120,7 @@ jobs:
   # ==============================================
   publish-docker-polkadot:
     name: Publish Docker image - polkadot
-    needs: [promote-rc-to-final, publish-deb-package]
+    needs: [guard, promote-rc-to-final, publish-deb-package]
     if: ${{ inputs.binary == 'polkadot' || inputs.binary == 'all' }}
     uses: ./.github/workflows/release-stable-50_publish-docker.yml
     with:
@@ -116,7 +130,8 @@ jobs:
       owner: ${{ inputs.owner }}
       version: ${{ inputs.version }}
       stable_tag: ${{ needs.promote-rc-to-final.outputs.final_tag }}
-      source_tag: ${{ inputs.release_tag }}
+      source_tag: ${{ needs.guard.outputs.release_tag }}
+      skip_e2e_gate: ${{ inputs.skip_e2e_gate }}
 
     secrets: inherit
     permissions:
@@ -125,7 +140,7 @@ jobs:
   publish-docker-polkadot-parachain:
     name: Publish Docker image - polkadot-parachain
     # needs: [publish-deb-package, publish-rpm-package]
-    needs: [promote-rc-to-final]
+    needs: [guard, promote-rc-to-final]
     if: ${{ inputs.binary == 'polkadot-parachain' || inputs.binary == 'all' }}
     uses: ./.github/workflows/release-stable-50_publish-docker.yml
     with:
@@ -135,7 +150,8 @@ jobs:
       owner: ${{ inputs.owner }}
       version: ${{ inputs.version }}
       stable_tag: ${{ needs.promote-rc-to-final.outputs.final_tag }}
-      source_tag: ${{ inputs.release_tag }}
+      source_tag: ${{ needs.guard.outputs.release_tag }}
+      skip_e2e_gate: ${{ inputs.skip_e2e_gate }}
 
     secrets: inherit
     permissions:
@@ -144,7 +160,7 @@ jobs:
   publish-docker-polkadot-omni-node:
     name: Publish Docker image - polkadot-omni-node
     # needs: [publish-deb-package, publish-rpm-package]
-    needs: [promote-rc-to-final]
+    needs: [guard, promote-rc-to-final]
     if: ${{ inputs.binary == 'polkadot-omni-node' || inputs.binary == 'all' }}
     uses: ./.github/workflows/release-stable-50_publish-docker.yml
     with:
@@ -154,7 +170,8 @@ jobs:
       owner: ${{ inputs.owner }}
       version: ${{ inputs.version }}
       stable_tag: ${{ needs.promote-rc-to-final.outputs.final_tag }}
-      source_tag: ${{ inputs.release_tag }}
+      source_tag: ${{ needs.guard.outputs.release_tag }}
+      skip_e2e_gate: ${{ inputs.skip_e2e_gate }}
 
     secrets: inherit
     permissions:
@@ -163,7 +180,7 @@ jobs:
   publish-docker-chain-spec-builder:
     name: Publish Docker image - chain-spec-builder
     # needs: [publish-deb-package, publish-rpm-package]
-    needs: [promote-rc-to-final]
+    needs: [guard, promote-rc-to-final]
     if: ${{ inputs.binary == 'chain-spec-builder' || inputs.binary == 'all' }}
     uses: ./.github/workflows/release-stable-50_publish-docker.yml
     with:
@@ -173,7 +190,8 @@ jobs:
       owner: ${{ inputs.owner }}
       version: ${{ inputs.version }}
       stable_tag: ${{ needs.promote-rc-to-final.outputs.final_tag }}
-      source_tag: ${{ inputs.release_tag }}
+      source_tag: ${{ needs.guard.outputs.release_tag }}
+      skip_e2e_gate: ${{ inputs.skip_e2e_gate }}
 
     secrets: inherit
     permissions:
@@ -182,7 +200,7 @@ jobs:
   publish-docker-eth-rpc:
     name: Publish Docker image - eth-rpc
     # needs: [publish-deb-package, publish-rpm-package]
-    needs: [promote-rc-to-final]
+    needs: [guard, promote-rc-to-final]
     if: ${{ inputs.binary == 'eth-rpc' || inputs.binary == 'all' }}
     uses: ./.github/workflows/release-stable-50_publish-docker.yml
     with:
@@ -192,7 +210,8 @@ jobs:
       owner: ${{ inputs.owner }}
       version: ${{ inputs.version }}
       stable_tag: ${{ needs.promote-rc-to-final.outputs.final_tag }}
-      source_tag: ${{ inputs.release_tag }}
+      source_tag: ${{ needs.guard.outputs.release_tag }}
+      skip_e2e_gate: ${{ inputs.skip_e2e_gate }}
 
     secrets: inherit
     permissions:

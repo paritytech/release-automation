@@ -54,7 +54,6 @@ jobs:
         with:
           repository: paritytech/polkadot-sdk
           ref: ${{ inputs.weekly_release_tag }}
-          fetch-depth: 0
 
       - name: Set image
         id: set_image
@@ -103,7 +102,6 @@ jobs:
         with:
           repository: paritytech/polkadot-sdk
           ref: ${{ inputs.weekly_release_tag }}
-          fetch-depth: 0
 
       # - name: Import gpg keys
       #   shell: bash
@@ -215,7 +213,6 @@ jobs:
         with:
           repository: paritytech/polkadot-sdk
           ref: ${{ inputs.weekly_release_tag }}
-          fetch-depth: 0
 
       - name: Set rust version from env file
         run: |

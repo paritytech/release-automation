@@ -34,7 +34,7 @@ on:
           - 'yes'
           - 'no'
       bump_spec_version:
-        description: 'Bump spec_version for all runtimes? Skipped on its own when an earlier run for this release already did it. Select "no" for a new stable (the branch-off set it) or if you have another reason not to bump. The e2e gate needs runtimes ahead of live Westend'
+        description: 'Bump spec_version for all runtimes? Once for the release and again (patch part) for each further rc: the e2e gate needs runtimes ahead of live Westend. Skipped on its own when an earlier run since the last rc already did it. Select "no" for the first run of a new stable (the branch-off set it) or if you have another reason not to bump'
         required: true
         type: choice
         options:
@@ -245,14 +245,17 @@ jobs:
           # branch, and older pip (before 23.0.1) rejects the flag but ignores the variable.
           PIP_BREAK_SYSTEM_PACKAGES=1 pip install git+https://github.com/paritytech/pgpkms.git@dc30e487d47f53d069831a4306377a3ec32638ae
 
-      # Full history and tags: the last final tag of the line decides what the
+      # The commit graph and the tags: the last final tag of the line decides what the
       # crates list covers and whether NODE_VERSION and spec_version still need a bump.
+      # blob:none leaves out the file contents of the history, which is nearly all of
+      # the download; git fetches the few old files the steps below read on demand.
       - name: Checkout polkadot-sdk stable branch
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: paritytech/polkadot-sdk
           ref: ${{ needs.validate-inputs.outputs.STABLE_BRANCH }}
           fetch-depth: 0
+          filter: blob:none
           persist-credentials: false
 
       - name: Import GPG keys
@@ -507,10 +510,8 @@ jobs:
             echo "No version changed"
           fi
 
-      # NODE_VERSION and spec_version are bumped once per release. With a final tag
-      # on the line, "already bumped" means the value differs from the one at that
-      # tag. A new line has no final tag and got both values at branch-off, so it is
-      # only bumped when asked, and only by the first prepare run.
+      # NODE_VERSION is bumped once per release, spec_version as well and then once
+      # more for each further rc (see the next step).
       - name: Bump NODE_VERSION
         if: inputs.bump_node_version == 'yes'
         env:
@@ -547,6 +548,11 @@ jobs:
             commit_with_message "Bump NODE_VERSION to $NODE_VERSION"
           fi
 
+      # Each rc's runtimes are deployed on Westend, and the next rc of the same release
+      # can only upgrade them with a higher spec_version. The e2e gate checks the same:
+      # it forks live Westend and fails on runtimes that are not ahead of it. So once
+      # the release has an rc, "already bumped" means the value differs from the one
+      # at its newest rc, and the bump is in the patch part, on a new line as well.
       - name: Bump spec_version
         if: inputs.bump_spec_version == 'yes'
         env:
@@ -559,7 +565,19 @@ jobs:
           WESTEND=polkadot/runtime/westend/src/lib.rs
           current_spec=$(spec_version < "$WESTEND")
 
-          if [[ -n "$LAST_FINAL" ]]; then
+          last_rc=$(git for-each-ref --merged HEAD --sort=-v:refname --count=1 \
+            --format='%(refname:short)' "refs/tags/polkadot-${RELEASE_NAME}-rc*")
+
+          IS_PATCH_RELEASE=""
+          if [[ -n "$last_rc" ]]; then
+            rc_spec=$(git show "${last_rc}:${WESTEND}" | spec_version)
+            if [[ "$current_spec" != "$rc_spec" ]]; then
+              echo "spec_version already bumped since ${last_rc} (${rc_spec} there, ${current_spec} now)"
+              exit 0
+            fi
+            IS_PATCH_RELEASE="true"
+            echo "📋 ${last_rc} has spec_version ${rc_spec}: bumping the patch part for the next rc"
+          elif [[ -n "$LAST_FINAL" ]]; then
             released_spec=$(git show "${LAST_FINAL}:${WESTEND}" | spec_version)
             if [[ "$current_spec" != "$released_spec" ]]; then
               echo "spec_version already bumped for this release (${released_spec} at ${LAST_FINAL}, ${current_spec} now)"
@@ -570,17 +588,19 @@ jobs:
             exit 0
           fi
 
-          FILE="polkadot/node/primitives/src/lib.rs"
-          NODE_VERSION=$(grep 'pub const NODE_VERSION' "$FILE" | grep -oE '"[0-9]+\.[0-9]+\.[0-9]+"' | tr -d '"')
+          if [[ -z "$IS_PATCH_RELEASE" ]]; then
+            FILE="polkadot/node/primitives/src/lib.rs"
+            NODE_VERSION=$(grep 'pub const NODE_VERSION' "$FILE" | grep -oE '"[0-9]+\.[0-9]+\.[0-9]+"' | tr -d '"')
 
-          # Determine if this is a patch release or new stable release
-          patch=$(echo "$NODE_VERSION" | awk -F'[.-]' '{print $3}')
-          if [ "$patch" -gt 0 ]; then
-            IS_PATCH_RELEASE="true"
-            echo "📋 Patch release detected (patch=$patch) - bumping spec_version patch part"
-          else
-            IS_PATCH_RELEASE="false"
-            echo "📋 New stable release detected - bumping spec_version minor part"
+            # Determine if this is a patch release or new stable release
+            patch=$(echo "$NODE_VERSION" | awk -F'[.-]' '{print $3}')
+            if [ "$patch" -gt 0 ]; then
+              IS_PATCH_RELEASE="true"
+              echo "📋 Patch release detected (patch=$patch) - bumping spec_version patch part"
+            else
+              IS_PATCH_RELEASE="false"
+              echo "📋 New stable release detected - bumping spec_version minor part"
+            fi
           fi
 
           # One path per word.
@@ -591,7 +611,11 @@ jobs:
               echo " 🔄  $f → spec_version: $new_version"
           done
 
-          commit_with_message "Bump spec_version for $([ "$IS_PATCH_RELEASE" = "true" ] && echo "patch" || echo "stable") release"
+          if [[ -n "$last_rc" ]]; then
+            commit_with_message "Bump spec_version to $(spec_version < "$WESTEND") for the next rc of ${RELEASE_NAME}"
+          else
+            commit_with_message "Bump spec_version for $([ "$IS_PATCH_RELEASE" = "true" ] && echo "patch" || echo "stable") release"
+          fi
 
       # After planning: the plan above read these files from where they were.
       # release-stable-80 refuses a commit that still has prdocs at top level, which
@@ -649,10 +673,10 @@ jobs:
           - Plan.toml with the planned crate versions (and the crates list for the release notes)
           - Crate version bumps and Cargo.lock
           - NODE_VERSION bump (if selected and not done yet for this release)
-          - spec_version bump (if selected and not done yet for this release)
+          - spec_version bump (if selected and not done yet for this release, or since its last rc)
           - PRDocs moved into the release folder
 
-          ⚠️ If spec_version was not bumped here and the runtimes changed, bump it manually: the e2e gate only accepts runtimes ahead of live Westend." \
+          ⚠️ If spec_version was not bumped here, the next rc's runtimes cannot upgrade a Westend that already runs the previous rc's, and the e2e gate refuses them: it only accepts runtimes ahead of live Westend." \
             --base "$STABLE_BRANCH" \
             --head "$CRATES_RELEASE_BRANCH"
 
